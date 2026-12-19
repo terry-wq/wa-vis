@@ -16,6 +16,7 @@ import {
   getSafeMediaMime,
   inspectConfiguredDataDir,
   queryWaAuditPage,
+  queryWaChatMediaGallery,
   queryWaChatMessagesPage,
   queryWaChatsPage,
   queryWaProfileEventsPage,
@@ -141,6 +142,20 @@ async function startServer(): Promise<void> {
       q: typeof req.query.q === 'string' ? req.query.q : '',
       filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
     });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/chats/:chatId/media', requireAuth, (req, res) => {
+    const rawChatId = String(req.params.chatId ?? '');
+    if (!rawChatId) {
+      res.status(400).json({ error: 'chatId requerido.' });
+      return;
+    }
+    const result = queryWaChatMediaGallery(rawChatId, Number(req.query.limit) || 300);
     if (!result.ok) {
       res.status(result.status).json({ error: result.error });
       return;

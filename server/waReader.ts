@@ -2176,3 +2176,81 @@ export function queryWaProfileEventsPage(opts: {
   }
 }
 
+export function queryWaChatMediaGallery(chatId: string, maxItems = 300) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const safeLimit = Math.min(Math.max(Math.floor(maxItems) || 300, 20), 600);
+
+  try {
+    if (!tableExists(db, 'mensajes')) {
+      return { ok: true as const, items: [] };
+    }
+
+    // Solo imágenes, stickers, view_once multimedia y videos (audio y documentos se abren aparte)
+    const rows = db
+      .prepare(
+        `SELECT *
+         FROM mensajes
+         WHERE chat_id = ?
+           AND COALESCE(eliminado, 0) = 0
+           AND COALESCE(TRIM(ruta_archivo), '') != ''
+         ORDER BY timestamp DESC, id DESC
+         LIMIT ?`
+      )
+      .all(chatId, safeLimit) as Array<Record<string, unknown>>;
+
+    const items: Array<Record<string, unknown>> = [];
+
+    for (const r of rows) {
+      const rawPath = String(r.ruta_archivo ?? '').trim();
+      if (!rawPath) continue;
+      const isViewOnce =
+        Number(r.es_view_once ?? 0) > 0 ||
+        String(r.tipo ?? '').toLowerCase() === 'view_once';
+      const kind = mapWaAppTipo(r.tipo, rawPath, isViewOnce);
+
+      const isVideo =
+        kind === 'video' ||
+        (kind === 'view_once' && isVideoPathOrType(r.tipo, rawPath));
+      const isImage =
+        kind === 'image' ||
+        kind === 'sticker' ||
+        (kind === 'view_once' && !isVideo);
+
+      if (!isVideo && !isImage) continue;
+
+      const resolved = resolveMediaFromDbPath(rawPath);
+      if (!resolved.url) continue;
+
+      const fromMe = detectWaAppFromMe(r);
+      const rawSender =
+        String(r.nombre_contacto ?? '').trim() ||
+        String(r.telefono ?? '').trim() ||
+        String(r.remitente ?? '');
+      const senderName = fromMe ? 'Tú' : rawSender || 'Contacto';
+      const filename = path.posix.basename(rawPath.replace(/\\/g, '/'));
+      const caption = String(r.contenido ?? '').trim();
+
+      items.push({
+        id: String(r.id ?? ''),
+        type: isVideo ? 'video' : 'image',
+        url: resolved.url,
+        caption: caption || undefined,
+        filename: filename || undefined,
+        senderName,
+        timestamp: toIso(r.timestamp ?? r.fecha_local),
+        fechaLocal: String(r.fecha_local ?? '').trim() || undefined,
+        sizeBytes: extractRealSizeBytes(r, resolved.sizeBytes) || undefined,
+      });
+    }
+
+    // Orden cronológico: izquierda=anterior, derecha=más reciente (igual que WhatsApp)
+    items.reverse();
+
+    return { ok: true as const, items };
+  } finally {
+    db.close();
+  }
+}
+

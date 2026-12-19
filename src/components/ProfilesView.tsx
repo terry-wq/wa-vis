@@ -8,7 +8,11 @@ import {
   UserCircle2,
   X,
 } from 'lucide-react';
-import { ProfilePicEvent, TrackedContactProfile } from '../types/archive';
+import {
+  MediaGalleryItem,
+  ProfilePicEvent,
+  TrackedContactProfile,
+} from '../types/archive';
 import { formatDateTime, formatShortDate } from '../utils/formatters';
 import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
@@ -19,6 +23,7 @@ interface ProfilesViewProps {
   authToken?: string | null;
   serverPaged?: boolean;
   onOpenImage: (url: string, caption: string) => void;
+  onOpenGallery?: (items: MediaGalleryItem[], startIndex: number) => void;
 }
 
 interface UnifiedProfile {
@@ -49,6 +54,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
   authToken = null,
   serverPaged = false,
   onOpenImage,
+  onOpenGallery,
 }) => {
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -692,12 +698,36 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                 {selectedProfile.avatar_url ? (
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenImage(
-                        selectedProfile.avatar_url!,
-                        `${selectedProfile.nombre} · Foto actual`
-                      )
-                    }
+                    onClick={() => {
+                      const items: MediaGalleryItem[] = visibleEvents
+                        .filter((ev) => Boolean(ev.media_url))
+                        .map((ev, i) => ({
+                          id: `${ev.id_registro}_${i}`,
+                          type: 'image',
+                          url: ev.media_url!,
+                          senderName: selectedProfile.nombre,
+                          caption:
+                            ev.evento === 'inicial'
+                              ? 'Foto inicial'
+                              : ev.evento === 'cambio'
+                              ? 'Cambio de foto'
+                              : 'Foto eliminada',
+                          filename: ev.ruta_archivo?.split(/[\\/]/).pop(),
+                          timestamp: ev.timestamp,
+                          fechaLocal: ev.fecha_local || undefined,
+                        }));
+                      if (onOpenGallery && items.length > 0) {
+                        const matchIdx = items.findIndex(
+                          (it) => it.url === selectedProfile.avatar_url
+                        );
+                        onOpenGallery(items, matchIdx !== -1 ? matchIdx : 0);
+                      } else {
+                        onOpenImage(
+                          selectedProfile.avatar_url!,
+                          `${selectedProfile.nombre} · Foto actual`
+                        );
+                      }
+                    }}
                     className="cursor-zoom-in shrink-0"
                   >
                     <Avatar
@@ -780,12 +810,36 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                             {ev.media_url ? (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onOpenImage(
-                                    ev.media_url!,
-                                    `${selectedProfile.nombre} · ${eventLabel} (${ev.fecha_local || formatDateTime(ev.timestamp)})`
-                                  )
-                                }
+                                onClick={() => {
+                                  const items: MediaGalleryItem[] = visibleEvents
+                                    .filter((item) => Boolean(item.media_url))
+                                    .map((item, i) => ({
+                                      id: `${item.id_registro}_${i}`,
+                                      type: 'image',
+                                      url: item.media_url!,
+                                      senderName: selectedProfile.nombre,
+                                      caption:
+                                        item.evento === 'inicial'
+                                          ? 'Foto inicial'
+                                          : item.evento === 'cambio'
+                                          ? 'Cambio de foto'
+                                          : 'Foto eliminada',
+                                      filename: item.ruta_archivo?.split(/[\\/]/).pop(),
+                                      timestamp: item.timestamp,
+                                      fechaLocal: item.fecha_local || undefined,
+                                    }));
+                                  const targetIdx = items.findIndex(
+                                    (it) => it.url === ev.media_url
+                                  );
+                                  if (onOpenGallery && targetIdx !== -1) {
+                                    onOpenGallery(items, targetIdx);
+                                  } else {
+                                    onOpenImage(
+                                      ev.media_url!,
+                                      `${selectedProfile.nombre} · ${eventLabel} (${ev.fecha_local || formatDateTime(ev.timestamp)})`
+                                    );
+                                  }
+                                }}
                                 className="w-full h-full block cursor-zoom-in"
                               >
                                 <img

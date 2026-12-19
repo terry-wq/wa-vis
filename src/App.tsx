@@ -12,6 +12,7 @@ import {
   ArchiveMessage,
   AuditEvent,
   DataSourceConfig,
+  MediaGalleryItem,
   StorageMetadata,
   WaArchive,
 } from './types/archive';
@@ -121,10 +122,12 @@ export default function App() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(
     null
   );
-  const [lightboxImage, setLightboxImage] = useState<{
-    url: string;
-    caption: string;
+  const [gallery, setGallery] = useState<{
+    items: MediaGalleryItem[];
+    index: number;
+    loadingAll?: boolean;
   } | null>(null);
+  const galleryReqRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
@@ -445,6 +448,67 @@ export default function App() {
     setInspectorOpen(true);
   };
 
+  const handleOpenSingleImage = useCallback((url: string, caption: string) => {
+    galleryReqRef.current += 1;
+    setGallery({
+      items: [{ id: url, type: 'image', url, caption }],
+      index: 0,
+      loadingAll: false,
+    });
+  }, []);
+
+  const handleOpenGallery = useCallback(
+    (items: MediaGalleryItem[], startIndex: number, chatId?: string) => {
+      if (items.length === 0) return;
+      const clampedIdx = Math.min(Math.max(startIndex, 0), items.length - 1);
+      const activeId = items[clampedIdx]?.id;
+      const reqId = ++galleryReqRef.current;
+
+      setGallery({
+        items,
+        index: clampedIdx,
+        loadingAll: Boolean(serverPaged && authToken && chatId),
+      });
+
+      // Hidrata toda la galería de imágenes y videos del chat en segundo plano
+      if (serverPaged && authToken && chatId) {
+        fetch(`/api/chats/${encodeURIComponent(chatId)}/media?limit=300`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        })
+          .then(async (res) => {
+            if (!res.ok) return null;
+            return (await res.json()) as { items?: MediaGalleryItem[] };
+          })
+          .then((data) => {
+            if (galleryReqRef.current !== reqId) return;
+            const fullItems = data?.items ?? [];
+            if (fullItems.length === 0) {
+              setGallery((prev) => (prev ? { ...prev, loadingAll: false } : null));
+              return;
+            }
+            setGallery((prev) => {
+              if (!prev) return null;
+              const currentItemId = prev.items[prev.index]?.id ?? activeId;
+              const nextIdx = fullItems.findIndex((it) => it.id === currentItemId);
+              if (nextIdx === -1) {
+                return { ...prev, loadingAll: false };
+              }
+              return {
+                items: fullItems,
+                index: nextIdx,
+                loadingAll: false,
+              };
+            });
+          })
+          .catch(() => {
+            if (galleryReqRef.current !== reqId) return;
+            setGallery((prev) => (prev ? { ...prev, loadingAll: false } : null));
+          });
+      }
+    },
+    [serverPaged, authToken]
+  );
+
   const handleJumpToEvent = (chatId: string, messageId: string) => {
     setSection('chats');
     setSelectedChatId(chatId);
@@ -603,9 +667,8 @@ export default function App() {
                   }}
                   onBackMobile={() => setMobileThreadOpen(false)}
                   onHighlightMessage={setHighlightedMessageId}
-                  onOpenImage={(url, caption) =>
-                    setLightboxImage({ url, caption })
-                  }
+                  onOpenImage={handleOpenSingleImage}
+                  onOpenGallery={handleOpenGallery}
                   onLoadedMessagesChange={setLoadedChatMessages}
                 />
               ) : (
@@ -630,9 +693,8 @@ export default function App() {
                 selectedMessage={selectedMessage}
                 onClose={() => setInspectorOpen(false)}
                 onClearMessage={() => setSelectedMessage(null)}
-                onOpenImage={(url, caption) =>
-                  setLightboxImage({ url, caption })
-                }
+                onOpenImage={handleOpenSingleImage}
+                onOpenGallery={handleOpenGallery}
               />
             )}
           </>
@@ -661,7 +723,8 @@ export default function App() {
             events={archive.profileEvents ?? []}
             authToken={authToken}
             serverPaged={serverPaged}
-            onOpenImage={(url, caption) => setLightboxImage({ url, caption })}
+            onOpenImage={handleOpenSingleImage}
+            onOpenGallery={(items, idx) => handleOpenGallery(items, idx)}
           />
         )}
 
@@ -690,8 +753,16 @@ export default function App() {
       </main>
 
       <ImageLightbox
-        image={lightboxImage}
-        onClose={() => setLightboxImage(null)}
+        items={gallery?.items ?? []}
+        index={gallery?.index ?? -1}
+        loadingAll={gallery?.loadingAll}
+        onIndexChange={(nextIndex) =>
+          setGallery((prev) => (prev ? { ...prev, index: nextIndex } : null))
+        }
+        onClose={() => {
+          galleryReqRef.current += 1;
+          setGallery(null);
+        }}
       />
     </div>
   );

@@ -139,6 +139,18 @@ export interface ArchivedStatus {
   storage_path: string;
 }
 
+export interface MediaGalleryItem {
+  id: string;
+  type: 'image' | 'video';
+  url: string;
+  caption?: string;
+  filename?: string;
+  senderName?: string;
+  timestamp?: string;
+  fechaLocal?: string;
+  sizeBytes?: number;
+}
+
 export interface StorageMetadata {
   export_id: string;
   generated_at: string;

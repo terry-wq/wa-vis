@@ -9,6 +9,7 @@ import {
   Forward,
   Info,
   MapPin,
+  Maximize2,
   Pause,
   Play,
   Reply,
@@ -55,6 +56,7 @@ interface MessageBubbleProps {
   onInspect: (message: ArchiveMessage) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenImage: (url: string, caption: string) => void;
+  onOpenMedia?: (message: ArchiveMessage) => void;
 }
 
 export const MessageBubble: React.FC<MessageBubbleProps> = ({
@@ -66,6 +68,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   onInspect,
   onJumpToMessage,
   onOpenImage,
+  onOpenMedia,
 }) => {
   const [showVersions, setShowVersions] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
@@ -259,12 +262,16 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                 {message.media.url && !imgFailed ? (
                   <button
                     type="button"
-                    onClick={() =>
-                      onOpenImage(
-                        message.media!.url!,
-                        message.media!.caption || message.media!.filename
-                      )
-                    }
+                    onClick={() => {
+                      if (onOpenMedia) {
+                        onOpenMedia(message);
+                      } else {
+                        onOpenImage(
+                          message.media!.url!,
+                          message.media!.caption || message.media!.filename
+                        );
+                      }
+                    }}
                     className="block w-full cursor-zoom-in"
                   >
                     <img
@@ -311,19 +318,32 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 
             {/* Video adjunto (incluye view_once de tipo video) */}
             {showAsVideo && message.media && (
-              <div className="overflow-hidden rounded-xl border border-black/5 dark:border-white/10 bg-black">
+              <div className="relative overflow-hidden rounded-xl border border-black/5 dark:border-white/10 bg-black">
                 {message.media.url && !videoFailed ? (
-                  <video
-                    key={message.media.url}
-                    src={message.media.url}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    onError={() => setVideoFailed(true)}
-                    className="w-full max-h-[360px] bg-black"
-                  >
-                    Tu navegador no puede reproducir este formato de video.
-                  </video>
+                  <>
+                    <video
+                      key={message.media.url}
+                      src={message.media.url}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      onError={() => setVideoFailed(true)}
+                      className="w-full max-h-[360px] bg-black"
+                    >
+                      Tu navegador no puede reproducir este formato de video.
+                    </video>
+                    {onOpenMedia && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenMedia(message)}
+                        title="Abrir en visor multimedia"
+                        aria-label="Abrir video en visor multimedia"
+                        className="absolute top-2.5 right-2.5 p-2 rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 backdrop-blur-xs transition-colors cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <div className="h-36 px-4 flex flex-col items-center justify-center gap-1.5 bg-[#15201d] text-xs text-[#9cb2aa] text-center">
                     <Video className="w-5 h-5 opacity-80" />

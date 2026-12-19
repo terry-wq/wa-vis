@@ -2,13 +2,17 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
-  ExternalLink,
   FilePenLine,
   Play,
   Trash2,
   X,
 } from 'lucide-react';
-import { ArchiveChat, ArchiveMessage, MessageKind } from '../types/archive';
+import {
+  ArchiveChat,
+  ArchiveMessage,
+  MediaGalleryItem,
+  MessageKind,
+} from '../types/archive';
 import { formatBytes, formatDateTime } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { DiffText } from './DiffText';
@@ -49,6 +53,7 @@ interface InspectorPaneProps {
   onClose: () => void;
   onClearMessage: () => void;
   onOpenImage: (url: string, caption: string) => void;
+  onOpenGallery?: (items: MediaGalleryItem[], startIndex: number, chatId?: string) => void;
 }
 
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
@@ -58,11 +63,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onClose,
   onClearMessage,
   onOpenImage,
+  onOpenGallery,
 }) => {
   const [copied, setCopied] = useState(false);
-  const [activeVideo, setActiveVideo] = useState<{ url: string; caption: string } | null>(
-    null
-  );
 
   const handleCopyJson = async () => {
     if (!selectedMessage) return;
@@ -85,9 +88,22 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     chat.deleted_count ?? sourceMessages.filter((m) => m.is_deleted).length;
   const mediaMessages = sourceMessages.filter(
     (m) =>
+      !m.is_deleted &&
       m.media?.url &&
       (m.kind === 'image' || m.kind === 'video' || m.kind === 'view_once')
   );
+
+  const galleryItems: MediaGalleryItem[] = mediaMessages.map((m) => ({
+    id: m.id,
+    type: isVideoMsg(m) ? 'video' : 'image',
+    url: m.media!.url!,
+    caption: m.media!.caption || (m.text ? m.text : undefined),
+    filename: m.media!.filename,
+    senderName: m.from_me ? 'Tú' : m.sender_name,
+    timestamp: m.timestamp,
+    fechaLocal: m.fecha_local,
+    sizeBytes: m.media!.size_bytes > 0 ? m.media!.size_bytes : undefined,
+  }));
 
   const hasTrackedReceipts = Boolean(
     selectedMessage?.receipts &&
@@ -218,18 +234,22 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   Multimedia cargada ({mediaMessages.length})
                 </h4>
                 <div className="grid grid-cols-2 gap-2">
-                  {mediaMessages.map((m) => {
+                  {mediaMessages.map((m, idx) => {
                     const isVid = isVideoMsg(m);
                     return isVid ? (
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() =>
-                          setActiveVideo({
-                            url: m.media!.url!,
-                            caption: m.media!.caption || m.media!.filename,
-                          })
-                        }
+                        onClick={() => {
+                          if (onOpenGallery) {
+                            onOpenGallery(galleryItems, idx, chat.id);
+                          } else {
+                            onOpenImage(
+                              m.media!.url!,
+                              m.media!.caption || m.media!.filename
+                            );
+                          }
+                        }}
                         className="relative overflow-hidden rounded-lg border border-black/5 dark:border-white/10 aspect-[4/3] bg-black cursor-pointer group"
                       >
                         <video
@@ -249,12 +269,16 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                       <button
                         key={m.id}
                         type="button"
-                        onClick={() =>
-                          onOpenImage(
-                            m.media!.url!,
-                            m.media!.caption || m.media!.filename
-                          )
-                        }
+                        onClick={() => {
+                          if (onOpenGallery) {
+                            onOpenGallery(galleryItems, idx, chat.id);
+                          } else {
+                            onOpenImage(
+                              m.media!.url!,
+                              m.media!.caption || m.media!.filename
+                            );
+                          }
+                        }}
                         className="overflow-hidden rounded-lg border border-black/5 dark:border-white/10 aspect-[4/3] cursor-zoom-in"
                       >
                         <img
@@ -547,53 +571,6 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
           </>
         )}
       </div>
-
-      {activeVideo && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={activeVideo.caption}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setActiveVideo(null)}
-        >
-          <div
-            className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#101816] border border-white/10 text-white shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3">
-              <p className="text-sm font-medium truncate">{activeVideo.caption}</p>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href={activeVideo.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md bg-white/10 hover:bg-white/20"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Abrir
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setActiveVideo(null)}
-                  aria-label="Cerrar video"
-                  className="p-1.5 rounded-md hover:bg-white/10 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <video
-              key={activeVideo.url}
-              src={activeVideo.url}
-              controls
-              autoPlay
-              playsInline
-              preload="metadata"
-              className="w-full max-h-[70vh] bg-black"
-            />
-          </div>
-        </div>
-      )}
     </aside>
   );
 };

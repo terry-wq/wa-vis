@@ -17,7 +17,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { ArchiveChat, ArchiveMessage } from '../types/archive';
+import { ArchiveChat, ArchiveMessage, MediaGalleryItem } from '../types/archive';
 import { dayKey, formatDayHeading } from '../utils/formatters';
 import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
@@ -34,6 +34,7 @@ interface ChatThreadPaneProps {
   onBackMobile: () => void;
   onHighlightMessage: (messageId: string | null) => void;
   onOpenImage: (url: string, caption: string) => void;
+  onOpenGallery?: (items: MediaGalleryItem[], startIndex: number, chatId?: string) => void;
   onLoadedMessagesChange?: (messages: ArchiveMessage[]) => void;
 }
 
@@ -50,6 +51,7 @@ export const ChatThreadPane: React.FC<ChatThreadPaneProps> = ({
   onBackMobile,
   onHighlightMessage,
   onOpenImage,
+  onOpenGallery,
   onLoadedMessagesChange,
 }) => {
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -176,6 +178,52 @@ export const ChatThreadPane: React.FC<ChatThreadPaneProps> = ({
   useEffect(() => {
     onLoadedMessagesChange?.(visibleMessages);
   }, [visibleMessages, onLoadedMessagesChange]);
+
+  const galleryItems = useMemo<MediaGalleryItem[]>(() => {
+    const videoExtRe = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)(\?|#|$)/i;
+    const list: MediaGalleryItem[] = [];
+    for (const m of visibleMessages) {
+      if (m.is_deleted || !m.media?.url) continue;
+      const isVid =
+        m.kind === 'video' ||
+        (m.kind === 'view_once' &&
+          ((m.media.mime_type ?? '').toLowerCase().startsWith('video/') ||
+            videoExtRe.test(m.media.filename ?? '') ||
+            videoExtRe.test(m.media.storage_path ?? '')));
+      const isImg =
+        m.kind === 'image' ||
+        m.kind === 'sticker' ||
+        (m.kind === 'view_once' && !isVid);
+      if (!isVid && !isImg) continue;
+      list.push({
+        id: m.id,
+        type: isVid ? 'video' : 'image',
+        url: m.media.url,
+        caption: m.media.caption || (m.text ? m.text : undefined),
+        filename: m.media.filename,
+        senderName: m.from_me ? 'Tú' : m.sender_name,
+        timestamp: m.timestamp,
+        fechaLocal: m.fecha_local,
+        sizeBytes: m.media.size_bytes > 0 ? m.media.size_bytes : undefined,
+      });
+    }
+    return list;
+  }, [visibleMessages]);
+
+  const handleOpenMedia = useCallback(
+    (msg: ArchiveMessage) => {
+      if (!msg.media?.url) return;
+      if (onOpenGallery && galleryItems.length > 0) {
+        const idx = galleryItems.findIndex((item) => item.id === msg.id);
+        if (idx !== -1) {
+          onOpenGallery(galleryItems, idx, chat.id);
+          return;
+        }
+      }
+      onOpenImage(msg.media.url, msg.media.caption || msg.media.filename);
+    },
+    [onOpenGallery, galleryItems, chat.id, onOpenImage]
+  );
 
   const totalCount = serverPaged ? serverTotal : localFilteredAll.length;
   const hasMoreOlder = serverPaged
@@ -555,6 +603,7 @@ export const ChatThreadPane: React.FC<ChatThreadPaneProps> = ({
                       onInspect={onInspectMessage}
                       onJumpToMessage={handleJumpToMessage}
                       onOpenImage={onOpenImage}
+                      onOpenMedia={handleOpenMedia}
                     />
                   ))}
                 </div>

@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleDot,
   Clock,
+  Download,
   ExternalLink,
   Eye,
   Loader2,
@@ -13,6 +14,8 @@ import {
   Trash2,
   Video,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ArchivedStatus } from '../types/archive';
 import { formatBytes, formatDateTime, formatShortDate, formatTime } from '../utils/formatters';
@@ -66,6 +69,9 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [showJson, setShowJson] = useState(false);
   const [modalVideoFailed, setModalVideoFailed] = useState(false);
+  const [modalZoomed, setModalZoomed] = useState(false);
+  const modalTouchStartXRef = React.useRef<number | null>(null);
+  const activeStatusThumbRef = React.useRef<HTMLButtonElement | null>(null);
 
   // Server-paged state (contacts)
   const [srvContacts, setSrvContacts] = useState<StatusContactGroup[]>([]);
@@ -470,7 +476,15 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
 
   useEffect(() => {
     setModalVideoFailed(false);
-  }, [activeStatus?.id, activeStatus?.media_url]);
+    setModalZoomed(false);
+    if (activeIndex !== null) {
+      activeStatusThumbRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+  }, [activeStatus?.id, activeStatus?.media_url, activeIndex]);
 
   const totalStatusesDisplay = serverPaged ? srvTotalStatuses : statuses.length;
   const totalDeletedDisplay = serverPaged
@@ -927,20 +941,36 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
         )}
       </section>
 
-      {/* Modal visor de estado */}
+      {/* Modal visor de estado estilo WhatsApp */}
       {activeStatus && activeIndex !== null && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`Estado de ${activeStatus.contact_name}`}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex flex-col text-white select-none"
           onClick={() => setActiveIndex(null)}
+          onTouchStart={(e) => {
+            if (modalZoomed || visibleItems.length <= 1) return;
+            modalTouchStartXRef.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            if (modalZoomed || visibleItems.length <= 1 || modalTouchStartXRef.current === null) return;
+            const endX = e.changedTouches[0]?.clientX ?? modalTouchStartXRef.current;
+            const delta = endX - modalTouchStartXRef.current;
+            modalTouchStartXRef.current = null;
+            if (Math.abs(delta) < 48) return;
+            setActiveIndex(
+              delta > 0
+                ? (activeIndex - 1 + visibleItems.length) % visibleItems.length
+                : (activeIndex + 1) % visibleItems.length
+            );
+          }}
         >
           <div
-            className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#101816] border border-white/10 text-white shadow-2xl"
+            className="flex-1 flex flex-col min-h-0 w-full"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3">
+            <div className="px-4 sm:px-6 h-16 shrink-0 flex items-center justify-between gap-3 bg-gradient-to-b from-black/80 to-transparent">
               <div className="flex items-center gap-3 min-w-0">
                 <Avatar
                   name={activeStatus.contact_name}
@@ -951,154 +981,253 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                   <p className="text-sm font-semibold truncate">
                     {activeStatus.contact_name}
                   </p>
-                  <p className="text-[11px] font-mono tabular-nums text-white/65">
-                    {activeIndex + 1} / {visibleItems.length} · Publicado{' '}
-                    {formatDateTime(activeStatus.posted_at)}
+                  <p className="text-[11px] font-mono tabular-nums text-white/65 truncate">
+                    {activeIndex + 1} / {visibleItems.length} ·{' '}
+                    {activeStatus.fecha_local || formatDateTime(activeStatus.posted_at)}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+                {activeStatus.kind === 'image' && activeStatus.media_url && !showJson && (
+                  <button
+                    type="button"
+                    onClick={() => setModalZoomed((z) => !z)}
+                    title={modalZoomed ? 'Alejar' : 'Acercar'}
+                    aria-label={modalZoomed ? 'Alejar imagen' : 'Acercar imagen'}
+                    className="p-2 rounded-full hover:bg-white/15 cursor-pointer"
+                  >
+                    {modalZoomed ? (
+                      <ZoomOut className="w-4 h-4" />
+                    ) : (
+                      <ZoomIn className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
+                {activeStatus.media_url && (
+                  <>
+                    <a
+                      href={activeStatus.media_url}
+                      download={activeStatus.storage_path.split(/[\\/]/).pop() || true}
+                      title="Descargar archivo"
+                      aria-label="Descargar archivo"
+                      className="p-2 rounded-full hover:bg-white/15"
+                    >
+                      <Download className="w-4 h-4" />
+                    </a>
+                    <a
+                      href={activeStatus.media_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Abrir en pestaña nueva"
+                      aria-label="Abrir en pestaña nueva"
+                      className="p-2 rounded-full hover:bg-white/15"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowJson((p) => !p)}
-                  className="px-2.5 py-1.5 text-xs rounded-md bg-white/10 hover:bg-white/20 cursor-pointer"
+                  className="px-2.5 py-1.5 text-xs rounded-md bg-white/10 hover:bg-white/20 cursor-pointer ml-1"
                 >
-                  {showJson ? 'Ver estado' : 'JSON'}
+                  {showJson ? 'Ver' : 'JSON'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveIndex(null)}
                   aria-label="Cerrar estado"
-                  className="p-2 rounded-md hover:bg-white/10 cursor-pointer"
+                  className="p-2 rounded-full hover:bg-white/15 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
 
             {showJson ? (
-              <pre className="p-5 text-xs font-mono text-emerald-200 overflow-x-auto max-h-[60vh] slim-scroll">
-                {JSON.stringify(activeStatus, null, 2)}
-              </pre>
+              <div className="flex-1 min-h-0 flex items-center justify-center p-4 sm:p-8">
+                <pre className="w-full max-w-3xl p-5 rounded-2xl bg-[#101816] border border-white/10 text-xs font-mono text-emerald-200 overflow-auto max-h-full slim-scroll">
+                  {JSON.stringify(activeStatus, null, 2)}
+                </pre>
+              </div>
             ) : (
-              <div className="relative">
-                {activeStatus.kind === 'video' && activeStatus.media_url ? (
-                  modalVideoFailed ? (
-                    <div className="h-[340px] px-8 flex flex-col items-center justify-center gap-3 bg-[#101816] text-center">
-                      <Video className="w-8 h-8 text-white/60" />
-                      <p className="text-sm text-white/85">
-                        El navegador no pudo reproducir este formato de video.
-                      </p>
-                      <a
-                        href={activeStatus.media_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0d7a5f] hover:bg-[#0b6851] text-white text-xs font-medium transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Abrir / descargar video
-                      </a>
-                    </div>
-                  ) : (
-                    <video
-                      key={activeStatus.media_url}
-                      src={activeStatus.media_url}
-                      controls
-                      autoPlay
-                      playsInline
-                      preload="metadata"
-                      onError={() => setModalVideoFailed(true)}
-                      className="w-full max-h-[58vh] bg-black"
-                    />
-                  )
-                ) : activeStatus.kind === 'image' && activeStatus.media_url ? (
-                  <img
-                    src={activeStatus.media_url}
-                    alt={activeStatus.text || activeStatus.contact_name}
-                    referrerPolicy="no-referrer"
-                    className="w-full max-h-[58vh] object-contain bg-black"
-                  />
-                ) : (
-                  <div
-                    style={{
-                      backgroundColor: activeStatus.background_hex ?? '#0D5C48',
-                    }}
-                    className="h-[340px] px-10 flex items-center justify-center text-center"
+              <div className="relative flex-1 min-h-0 flex items-center justify-center px-3 sm:px-16 py-2">
+                {visibleItems.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveIndex(
+                        (activeIndex - 1 + visibleItems.length) % visibleItems.length
+                      )
+                    }
+                    aria-label="Estado anterior"
+                    className="absolute left-2 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center backdrop-blur-sm cursor-pointer"
                   >
-                    <p className="font-display text-2xl font-medium leading-snug">
-                      {activeStatus.text || 'Sin vista previa disponible'}
-                    </p>
-                  </div>
+                    <ChevronLeft className="w-6 h-6" />
+                  </button>
                 )}
 
+                <div
+                  className={`w-full h-full flex items-center justify-center ${
+                    modalZoomed ? 'overflow-auto' : 'overflow-hidden'
+                  }`}
+                >
+                  {activeStatus.kind === 'video' && activeStatus.media_url ? (
+                    modalVideoFailed ? (
+                      <div className="px-8 py-10 rounded-2xl bg-[#101816] border border-white/10 flex flex-col items-center justify-center gap-3 text-center max-w-md">
+                        <Video className="w-8 h-8 text-white/60" />
+                        <p className="text-sm text-white/85">
+                          El navegador no pudo reproducir este formato de video.
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <a
+                            href={activeStatus.media_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0d7a5f] hover:bg-[#0b6851] text-white text-xs font-medium transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Abrir afuera
+                          </a>
+                          <a
+                            href={activeStatus.media_url}
+                            download={activeStatus.storage_path.split(/[\\/]/).pop() || true}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Descargar
+                          </a>
+                        </div>
+                      </div>
+                    ) : (
+                      <video
+                        key={activeStatus.media_url}
+                        src={activeStatus.media_url}
+                        controls
+                        autoPlay
+                        playsInline
+                        preload="metadata"
+                        onError={() => setModalVideoFailed(true)}
+                        className="max-h-full max-w-full rounded-lg bg-black shadow-2xl"
+                      />
+                    )
+                  ) : activeStatus.kind === 'image' && activeStatus.media_url ? (
+                    <img
+                      src={activeStatus.media_url}
+                      alt={activeStatus.text || activeStatus.contact_name}
+                      referrerPolicy="no-referrer"
+                      onClick={() => setModalZoomed((z) => !z)}
+                      style={{ transform: `scale(${modalZoomed ? 2 : 1})` }}
+                      className={`max-h-full max-w-full object-contain rounded-lg transition-transform duration-200 ${
+                        modalZoomed ? 'cursor-zoom-out' : 'cursor-zoom-in'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        backgroundColor: activeStatus.background_hex ?? '#0D5C48',
+                      }}
+                      className="w-full max-w-xl aspect-[4/3] px-10 rounded-2xl flex items-center justify-center text-center shadow-2xl"
+                    >
+                      <p className="font-display text-2xl sm:text-3xl font-medium leading-snug">
+                        {activeStatus.text || 'Sin vista previa disponible'}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
                 {visibleItems.length > 1 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActiveIndex(
-                          (activeIndex - 1 + visibleItems.length) %
-                            visibleItems.length
-                        )
-                      }
-                      aria-label="Estado anterior"
-                      className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/55 hover:bg-black/80 cursor-pointer"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setActiveIndex((activeIndex + 1) % visibleItems.length)
-                      }
-                      aria-label="Siguiente estado"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/55 hover:bg-black/80 cursor-pointer"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveIndex((activeIndex + 1) % visibleItems.length)
+                    }
+                    aria-label="Siguiente estado"
+                    className="absolute right-2 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-10 h-10 sm:w-12 sm:h-12 rounded-full bg-white/10 hover:bg-white/25 flex items-center justify-center backdrop-blur-sm cursor-pointer"
+                  >
+                    <ChevronRight className="w-6 h-6" />
+                  </button>
                 )}
               </div>
             )}
 
-            <div className="px-5 py-4 border-t border-white/10 space-y-2">
+            <div className="shrink-0 px-4 sm:px-6 pt-2 pb-4 bg-gradient-to-t from-black/85 to-transparent space-y-2.5">
               {(activeStatus.kind === 'image' || activeStatus.kind === 'video') &&
                 activeStatus.text && (
-                  <p className="text-sm text-white/90">{activeStatus.text}</p>
+                  <p className="text-sm text-white/90 text-center max-w-2xl mx-auto">
+                    {activeStatus.text}
+                  </p>
                 )}
-              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11.5px] font-mono tabular-nums text-white/65">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5" />
-                    Registrado {activeStatus.fecha_local || formatDateTime(activeStatus.captured_at)}
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-white/60">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" />
+                  Registrado {activeStatus.fecha_local || formatDateTime(activeStatus.captured_at)}
+                </span>
+                {typeof activeStatus.view_count === 'number' && (
+                  <span>{activeStatus.view_count} vistas</span>
+                )}
+                {(activeStatus.size_bytes ?? 0) > 0 && (
+                  <span>{formatBytes(activeStatus.size_bytes!)}</span>
+                )}
+                {activeStatus.deleted_early && (
+                  <span className="inline-flex items-center gap-1 text-rose-300 font-sans">
+                    <Trash2 className="w-3.5 h-3.5" />
+                    {activeStatus.deleted_at
+                      ? `Eliminado ${formatDateTime(activeStatus.deleted_at)}`
+                      : 'Eliminado antes de expirar'}
                   </span>
-                  {typeof activeStatus.view_count === 'number' && (
-                    <span>{activeStatus.view_count} vistas</span>
-                  )}
-                  {(activeStatus.size_bytes ?? 0) > 0 && (
-                    <span>{formatBytes(activeStatus.size_bytes!)}</span>
-                  )}
-                  <span className="truncate">{activeStatus.storage_path}</span>
-                </div>
-                {activeStatus.media_url && (
-                  <a
-                    href={activeStatus.media_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-sans text-xs font-medium text-[#44cfab] hover:underline shrink-0"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Abrir archivo
-                  </a>
                 )}
               </div>
-              {activeStatus.deleted_early && (
-                <p className="text-xs text-rose-300 inline-flex items-center gap-1.5">
-                  <Trash2 className="w-3.5 h-3.5" />
-                  {activeStatus.deleted_at
-                    ? `El autor eliminó este estado antes de expirar (${formatDateTime(activeStatus.deleted_at)}).`
-                    : 'El autor eliminó este estado antes de expirar (hora de eliminación no registrada).'}
-                </p>
+
+              {visibleItems.length > 1 && (
+                <div className="flex items-center justify-center gap-1.5 overflow-x-auto slim-scroll py-1 px-2">
+                  {visibleItems.map((st, i) => {
+                    const active = i === activeIndex;
+                    return (
+                      <button
+                        key={`${st.id}_${i}`}
+                        ref={active ? activeStatusThumbRef : null}
+                        type="button"
+                        onClick={() => setActiveIndex(i)}
+                        aria-label={`Ver estado ${i + 1}`}
+                        className={`relative w-12 h-12 sm:w-14 sm:h-14 rounded-lg overflow-hidden shrink-0 bg-[#15201d] transition-all cursor-pointer ${
+                          active
+                            ? 'ring-2 ring-white scale-105 opacity-100'
+                            : 'opacity-50 hover:opacity-85'
+                        }`}
+                      >
+                        {st.kind === 'video' && st.media_url ? (
+                          <>
+                            <video
+                              src={`${st.media_url}#t=0.1`}
+                              preload="metadata"
+                              muted
+                              playsInline
+                              className="w-full h-full object-cover pointer-events-none"
+                            />
+                            <span className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                              <Play className="w-3.5 h-3.5 text-white fill-white/80 ml-0.5" />
+                            </span>
+                          </>
+                        ) : st.kind === 'image' && st.media_url ? (
+                          <img
+                            src={st.media_url}
+                            alt={st.text || st.contact_name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover pointer-events-none"
+                          />
+                        ) : (
+                          <div
+                            style={{ backgroundColor: st.background_hex ?? '#0D5C48' }}
+                            className="w-full h-full flex items-center justify-center p-1 text-[9px] leading-tight text-white/90 text-center overflow-hidden"
+                          >
+                            {st.text ? st.text.slice(0, 18) : 'Texto'}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>
