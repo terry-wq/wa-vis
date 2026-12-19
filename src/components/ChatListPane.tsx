@@ -1,19 +1,26 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   FilePenLine,
   History,
+  Loader2,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { ArchiveChat } from '../types/archive';
 import { formatShortDate, formatTime } from '../utils/formatters';
+import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
 
 export type ChatFilter = 'all' | 'edited' | 'deleted' | 'groups';
 
 interface ChatListPaneProps {
   chats: ArchiveChat[];
+  totalChats?: number;
+  hasMore?: boolean;
+  loading?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   selectedChatId: string | null;
   onSelectChat: (chatId: string) => void;
   searchQuery: string;
@@ -34,7 +41,8 @@ const FILTERS: Array<{ id: ChatFilter; label: string }> = [
 ];
 
 function getLastPreview(chat: ArchiveChat): string {
-  const last = chat.messages[chat.messages.length - 1];
+  const last =
+    chat.last_message ?? chat.messages[chat.messages.length - 1] ?? null;
   if (!last) return 'Sin mensajes almacenados';
   const prefix = last.from_me
     ? 'Tú: '
@@ -62,15 +70,25 @@ function getLastPreview(chat: ArchiveChat): string {
 
 function getTimeLabel(iso: string): string {
   const d = new Date(iso);
-  const now = new Date('2026-12-18T23:59:59Z');
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return formatTime(iso);
   const diffDays = Math.floor((now.getTime() - d.getTime()) / (1000 * 60 * 60 * 24));
-  if (diffDays <= 0) return formatTime(iso);
   if (diffDays === 1) return 'Ayer';
   return formatShortDate(iso);
 }
 
 export const ChatListPane: React.FC<ChatListPaneProps> = ({
   chats,
+  totalChats,
+  hasMore = false,
+  loading = false,
+  loadingMore = false,
+  onLoadMore,
   selectedChatId,
   onSelectChat,
   searchQuery,
@@ -82,6 +100,18 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
   onOpenAudit,
   onOpenSourceConfig,
 }) => {
+  const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
+
+  const sentinelRef = useInfiniteSentinel<HTMLDivElement>({
+    hasMore: Boolean(hasMore && onLoadMore),
+    loading: loading || loadingMore,
+    onLoadMore: () => onLoadMore?.(),
+    root: scrollRoot,
+    rootMargin: '220px',
+  });
+
+  const displayTotal = totalChats ?? chats.length;
+
   return (
     <section
       aria-label="Lista de conversaciones"
@@ -106,7 +136,7 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
               </button>
             )}
             <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
-              {chats.length}
+              {hasMore ? `${chats.length}/${displayTotal}` : displayTotal}
             </span>
           </div>
         </div>
@@ -175,9 +205,17 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
         </div>
       </div>
 
-      {/* Listado */}
-      <div className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4">
-        {chats.length === 0 ? (
+      {/* Listado con infinite scroll */}
+      <div
+        ref={setScrollRoot}
+        className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4"
+      >
+        {loading && chats.length === 0 ? (
+          <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]">
+            <Loader2 className="w-5 h-5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+            <span>Cargando chats recientes...</span>
+          </div>
+        ) : chats.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <p className="text-sm font-medium text-[#283c36] dark:text-[#c7dad3]">
               Sin coincidencias
@@ -197,84 +235,115 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
             </button>
           </div>
         ) : (
-          <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
-            {chats.map((chat) => {
-              const selected = chat.id === selectedChatId;
-              const editedCount = chat.messages.filter((m) => m.is_edited).length;
-              const deletedCount = chat.messages.filter((m) => m.is_deleted).length;
-              const lastMsg = chat.messages[chat.messages.length - 1];
+          <>
+            <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
+              {chats.map((chat) => {
+                const selected = chat.id === selectedChatId;
+                const msgCount = chat.message_count ?? chat.messages.length;
+                const editedCount =
+                  chat.edited_count ??
+                  chat.messages.filter((m) => m.is_edited).length;
+                const deletedCount =
+                  chat.deleted_count ??
+                  chat.messages.filter((m) => m.is_deleted).length;
+                const lastMsg =
+                  chat.last_message ??
+                  chat.messages[chat.messages.length - 1];
 
-              return (
-                <li key={chat.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectChat(chat.id)}
-                    className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                      selected
-                        ? 'bg-[#eaf3ef] dark:bg-[#162823]'
-                        : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
-                    }`}
-                  >
-                    <Avatar
-                      name={chat.name}
-                      src={chat.avatar_url}
-                      isGroup={chat.is_group}
-                      size="md"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span
-                          className={`text-sm font-semibold truncate ${
-                            selected
-                              ? 'text-[#084737] dark:text-[#eaf7f2]'
-                              : 'text-[#10201b] dark:text-[#eaf2ef]'
+                return (
+                  <li key={chat.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectChat(chat.id)}
+                      className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#eaf3ef] dark:bg-[#162823]'
+                          : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
+                      }`}
+                    >
+                      <Avatar
+                        name={chat.name}
+                        src={chat.avatar_url}
+                        isGroup={chat.is_group}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span
+                            className={`text-sm font-semibold truncate ${
+                              selected
+                                ? 'text-[#084737] dark:text-[#eaf7f2]'
+                                : 'text-[#10201b] dark:text-[#eaf2ef]'
+                            }`}
+                          >
+                            {chat.name}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
+                            {getTimeLabel(chat.last_activity)}
+                          </span>
+                        </div>
+
+                        <p
+                          className={`mt-1 text-[12.5px] truncate ${
+                            lastMsg?.is_deleted
+                              ? 'text-rose-700/85 dark:text-rose-300/85 italic'
+                              : 'text-[#52665f] dark:text-[#91a8a0]'
                           }`}
                         >
-                          {chat.name}
-                        </span>
-                        <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
-                          {getTimeLabel(chat.last_activity)}
-                        </span>
-                      </div>
+                          {getLastPreview(chat)}
+                        </p>
 
-                      <p
-                        className={`mt-1 text-[12.5px] truncate ${
-                          lastMsg?.is_deleted
-                            ? 'text-rose-700/85 dark:text-rose-300/85 italic'
-                            : 'text-[#52665f] dark:text-[#91a8a0]'
-                        }`}
-                      >
-                        {getLastPreview(chat)}
-                      </p>
-
-                      {/* Metadata limpia sin pills */}
-                      <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
-                        <span>{chat.messages.length} msgs</span>
-                        {editedCount > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
-                              <FilePenLine className="w-3 h-3" />
-                              {editedCount} edit.
-                            </span>
-                          </>
-                        )}
-                        {deletedCount > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-                              <Trash2 className="w-3 h-3" />
-                              {deletedCount} elim.
-                            </span>
-                          </>
-                        )}
+                        {/* Metadata limpia sin pills */}
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
+                          <span>{msgCount} msgs</span>
+                          {editedCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                                <FilePenLine className="w-3 h-3" />
+                                {editedCount} edit.
+                              </span>
+                            </>
+                          )}
+                          {deletedCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
+                                <Trash2 className="w-3 h-3" />
+                                {deletedCount} elim.
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+
+            {hasMore && (
+              <div
+                ref={sentinelRef}
+                className="py-4 flex items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]"
+              >
+                {loadingMore ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                    <span>Cargando chats anteriores...</span>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onLoadMore?.()}
+                    className="text-[#0d7a5f] dark:text-[#44cfab] hover:underline cursor-pointer"
+                  >
+                    Cargar más chats ({displayTotal - chats.length} restantes)
                   </button>
-                </li>
-              );
-            })}
-          </ul>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
     </section>

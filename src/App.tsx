@@ -3,14 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquareText } from 'lucide-react';
 import { SAMPLE_ARCHIVE } from './data/sampleArchive';
 import {
   AppSection,
+  ArchiveChat,
   ArchiveMessage,
   AuditEvent,
   DataSourceConfig,
+  StorageMetadata,
   WaArchive,
 } from './types/archive';
 import {
@@ -34,6 +36,7 @@ import { ImageLightbox } from './components/ImageLightbox';
 const THEME_KEY = 'archivo_wa_theme';
 const CUSTOM_ARCHIVE_KEY = 'archivo_wa_custom_archive';
 const SOURCE_CONFIG_KEY = 'archivo_wa_source_config';
+const CHATS_PAGE_SIZE = 25;
 
 const DEFAULT_SOURCE_CONFIG: DataSourceConfig = {
   dbPath: './data/historial.db',
@@ -53,6 +56,22 @@ export default function App() {
     useState<ServerSourceInfoClient | null>(null);
   const [serverLoadError, setServerLoadError] = useState<string | null>(null);
   const [serverLoading, setServerLoading] = useState(false);
+
+  // Modo paginado directo contra el servidor (.env DATA_DIR/historial.db)
+  const [serverPaged, setServerPaged] = useState(false);
+  const [srvChats, setSrvChats] = useState<ArchiveChat[]>([]);
+  const [srvChatsTotal, setSrvChatsTotal] = useState(0);
+  const [srvChatsHasMore, setSrvChatsHasMore] = useState(false);
+  const [srvChatsOffset, setSrvChatsOffset] = useState(0);
+  const [srvChatsLoading, setSrvChatsLoading] = useState(false);
+  const [srvChatsLoadingMore, setSrvChatsLoadingMore] = useState(false);
+  const [srvStats, setSrvStats] = useState({
+    messages: 0,
+    statuses: 0,
+    profileEvents: 0,
+    auditEvents: 0,
+  });
+  const lastFetchedKeyRef = useRef<string | null>(null);
 
   const [archive, setArchive] = useState<WaArchive>(() => {
     if (typeof window === 'undefined') return SAMPLE_ARCHIVE;
@@ -90,7 +109,9 @@ export default function App() {
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedChatQuery, setDebouncedChatQuery] = useState('');
   const [chatFilter, setChatFilter] = useState<ChatFilter>('all');
+  const [localChatsLimit, setLocalChatsLimit] = useState(CHATS_PAGE_SIZE);
 
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [selectedMessage, setSelectedMessage] = useState<ArchiveMessage | null>(
@@ -109,6 +130,14 @@ export default function App() {
     localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light');
   }, [isDark]);
 
+  useEffect(() => {
+    const t = window.setTimeout(
+      () => setDebouncedChatQuery(searchQuery.trim()),
+      250
+    );
+    return () => window.clearTimeout(t);
+  }, [searchQuery]);
+
   // Limpia resaltado temporal después de 3.2s
   useEffect(() => {
     if (!highlightedMessageId) return;
@@ -116,8 +145,9 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [highlightedMessageId]);
 
-  // Eventos globales de auditoría (editados y eliminados)
+  // Eventos globales de auditoría (solo modo local/ejemplo)
   const auditEvents = useMemo<AuditEvent[]>(() => {
+    if (serverPaged) return [];
     const items: AuditEvent[] = [];
     archive.chats.forEach((chat) => {
       chat.messages.forEach((msg) => {
@@ -168,10 +198,12 @@ export default function App() {
       (a, b) =>
         new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
     );
-  }, [archive.chats]);
+  }, [serverPaged, archive.chats]);
 
-  const filteredChats = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+  // Filtro local (modo ejemplo/importado, ordenado más reciente primero)
+  const localFilteredChatsAll = useMemo(() => {
+    if (serverPaged) return [];
+    const q = debouncedChatQuery.toLowerCase();
     return archive.chats
       .filter((chat) => {
         if (chatFilter === 'edited' && !chat.messages.some((m) => m.is_edited)) {
@@ -203,12 +235,107 @@ export default function App() {
           new Date(b.last_activity).getTime() -
           new Date(a.last_activity).getTime()
       );
-  }, [archive.chats, searchQuery, chatFilter]);
+  }, [serverPaged, archive.chats, debouncedChatQuery, chatFilter]);
 
-  const selectedChat = useMemo(
-    () => archive.chats.find((c) => c.id === selectedChatId) ?? null,
-    [archive.chats, selectedChatId]
+  const fetchServerChatsPage = useCallback(
+    async (
+      token: string,
+      offset: number,
+      append: boolean,
+      q: string,
+      filter: ChatFilter
+    ) => {
+      if (append) {
+        setSrvChatsLoadingMore(true);
+      } else {
+        setSrvChatsLoading(true);
+      }
+
+      try {
+        const params = new URLSearchParams({
+          limit: String(CHATS_PAGE_SIZE),
+          offset: String(offset),
+          q,
+          filter,
+        });
+        const res = await fetch(`/api/chats?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as {
+            error?: string;
+          };
+          throw new Error(
+            errBody.error ??
+              'No se pudieron cargar los chats paginados desde el servidor.'
+          );
+        }
+        const data = (await res.json()) as {
+          chats: ArchiveChat[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+          stats: {
+            messages: number;
+            statuses: number;
+            profileEvents: number;
+            auditEvents: number;
+          };
+          metadata: StorageMetadata;
+        };
+
+        setServerPaged(true);
+        if (!append) {
+          lastFetchedKeyRef.current = `${token}|${q}|${filter}`;
+        }
+        setIsUsingCustomData(true);
+        setSrvChats((prev) => {
+          if (!append) return data.chats;
+          const seen = new Set(prev.map((c) => c.id));
+          return [...prev, ...data.chats.filter((c) => !seen.has(c.id))];
+        });
+        setSrvChatsTotal(data.total);
+        setSrvChatsHasMore(data.hasMore);
+        setSrvChatsOffset(data.nextOffset);
+        if (data.stats) setSrvStats(data.stats);
+        if (data.metadata) {
+          setArchive((prev) => ({
+            ...prev,
+            metadata: data.metadata,
+          }));
+        }
+        if (!append && data.chats.length > 0) {
+          setSelectedChatId((prevId) =>
+            prevId && data.chats.some((c) => c.id === prevId)
+              ? prevId
+              : data.chats[0].id
+          );
+        }
+        setServerLoadError(null);
+      } catch (err) {
+        if (!append) {
+          setServerLoadError(
+            err instanceof Error
+              ? err.message
+              : 'Error al consultar chats en historial.db.'
+          );
+        }
+      } finally {
+        setSrvChatsLoading(false);
+        setSrvChatsLoadingMore(false);
+      }
+    },
+    []
   );
+
+  // Recarga primera página al cambiar búsqueda o filtro en modo servidor
+  useEffect(() => {
+    setLocalChatsLimit(CHATS_PAGE_SIZE);
+    if (!serverPaged || !authToken) return;
+    const key = `${authToken}|${debouncedChatQuery}|${chatFilter}`;
+    if (lastFetchedKeyRef.current === key) return;
+    void fetchServerChatsPage(authToken, 0, false, debouncedChatQuery, chatFilter);
+  }, [serverPaged, authToken, debouncedChatQuery, chatFilter, fetchServerChatsPage]);
 
   const loadFromServerEnv = async (token: string, silentIfMissing = false) => {
     setServerLoading(true);
@@ -228,29 +355,58 @@ export default function App() {
         }
       }
 
-      const archRes = await fetch('/api/archive', { headers });
-      if (archRes.ok) {
-        const loaded = (await archRes.json()) as WaArchive;
-        setArchive(loaded);
-        setIsUsingCustomData(true);
-        setSelectedChatId(loaded.chats[0]?.id ?? null);
-        setSelectedMessage(null);
-        setInspectorOpen(false);
-      } else {
-        const errBody = (await archRes.json().catch(() => ({}))) as {
-          error?: string;
-        };
-        setServerLoadError(
-          errBody.error ??
-            'No se pudo cargar historial.db desde el servidor (.env).'
-        );
-      }
+      // Carga únicamente los 25 chats más recientes (sin volcar toda la BD)
+      await fetchServerChatsPage(token, 0, false, '', 'all');
     } catch {
       setServerLoadError('Error de conexión al leer DATA_DIR del servidor.');
     } finally {
       setServerLoading(false);
     }
   };
+
+  const handleLoadMoreChats = useCallback(() => {
+    if (serverPaged && authToken) {
+      if (!srvChatsHasMore || srvChatsLoadingMore || srvChatsLoading) return;
+      void fetchServerChatsPage(
+        authToken,
+        srvChatsOffset,
+        true,
+        debouncedChatQuery,
+        chatFilter
+      );
+      return;
+    }
+    if (localChatsLimit < localFilteredChatsAll.length) {
+      setLocalChatsLimit((p) => p + CHATS_PAGE_SIZE);
+    }
+  }, [
+    serverPaged,
+    authToken,
+    srvChatsHasMore,
+    srvChatsLoadingMore,
+    srvChatsLoading,
+    srvChatsOffset,
+    debouncedChatQuery,
+    chatFilter,
+    fetchServerChatsPage,
+    localChatsLimit,
+    localFilteredChatsAll.length,
+  ]);
+
+  const visibleChats = serverPaged
+    ? srvChats
+    : localFilteredChatsAll.slice(0, localChatsLimit);
+  const chatsTotalCount = serverPaged
+    ? srvChatsTotal
+    : localFilteredChatsAll.length;
+  const chatsHasMore = serverPaged
+    ? srvChatsHasMore
+    : localChatsLimit < localFilteredChatsAll.length;
+
+  const selectedChat = useMemo(() => {
+    const source = serverPaged ? srvChats : archive.chats;
+    return source.find((c) => c.id === selectedChatId) ?? null;
+  }, [serverPaged, srvChats, archive.chats, selectedChatId]);
 
   const handleLogin = (session: { email: string; token: string }) => {
     setSessionEmail(session.email);
@@ -267,6 +423,9 @@ export default function App() {
     }
     setAuthToken(null);
     setSessionEmail(null);
+    setServerPaged(false);
+    lastFetchedKeyRef.current = null;
+    setSrvChats([]);
     setServerSourceInfo(null);
     setServerLoadError(null);
   };
@@ -289,17 +448,19 @@ export default function App() {
     setSelectedChatId(chatId);
     setMobileThreadOpen(true);
     setHighlightedMessageId(messageId);
-    const chat = archive.chats.find((c) => c.id === chatId);
-    const foundMsg = chat?.messages.find((m) => m.id === messageId) ?? null;
-    setSelectedMessage(foundMsg);
-    if (window.innerWidth >= 1280) {
-      setInspectorOpen(Boolean(foundMsg));
+    if (!serverPaged) {
+      const chat = archive.chats.find((c) => c.id === chatId);
+      const foundMsg = chat?.messages.find((m) => m.id === messageId) ?? null;
+      setSelectedMessage(foundMsg);
+      if (window.innerWidth >= 1280) {
+        setInspectorOpen(Boolean(foundMsg));
+      }
     }
     window.setTimeout(() => {
       document
         .getElementById(`msg-${messageId}`)
         ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
+    }, 120);
   };
 
   const handleUpdateSourceConfig = (next: DataSourceConfig) => {
@@ -319,16 +480,21 @@ export default function App() {
   };
 
   const handleImportArchive = (nextArchive: WaArchive, openChats = false) => {
+    setServerPaged(false);
     setArchive(nextArchive);
     setIsUsingCustomData(true);
-    setSelectedChatId(nextArchive.chats[0]?.id ?? null);
+    const sorted = [...nextArchive.chats].sort(
+      (a, b) =>
+        new Date(b.last_activity).getTime() -
+        new Date(a.last_activity).getTime()
+    );
+    setSelectedChatId(sorted[0]?.id ?? null);
     setSelectedMessage(null);
     setInspectorOpen(false);
     if (openChats) {
       setSection('chats');
       setMobileThreadOpen(false);
     }
-    // No sobrescribir blobs locales temporales en localStorage si vienen de un ObjectURL
     const hasBlobUrls = nextArchive.chats.some((c) =>
       c.messages.some((m) => m.media?.url?.startsWith('blob:'))
     );
@@ -343,6 +509,8 @@ export default function App() {
 
   const handleResetSample = () => {
     localStorage.removeItem(CUSTOM_ARCHIVE_KEY);
+    setServerPaged(false);
+    setSrvChats([]);
     setMediaFolder((prev) => {
       if (prev) revokeIndexedMedia(prev);
       return null;
@@ -364,6 +532,11 @@ export default function App() {
     );
   }
 
+  const auditBadgeCount = serverPaged ? srvStats.auditEvents : auditEvents.length;
+  const statusBadgeCount = serverPaged
+    ? srvStats.statuses
+    : archive.statuses.length;
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[#f4f7f5] dark:bg-[#0b1110] text-[#10201b] dark:text-[#eaf2ef]">
       <NavRail
@@ -377,8 +550,8 @@ export default function App() {
         isDark={isDark}
         onToggleTheme={() => setIsDark((p) => !p)}
         onLogout={handleLogout}
-        auditCount={auditEvents.length}
-        statusCount={archive.statuses.length}
+        auditCount={auditBadgeCount}
+        statusCount={statusBadgeCount}
       />
 
       <main className="flex-1 flex min-w-0 h-full overflow-hidden">
@@ -390,7 +563,12 @@ export default function App() {
               } w-full md:w-auto h-full shrink-0`}
             >
               <ChatListPane
-                chats={filteredChats}
+                chats={visibleChats}
+                totalChats={chatsTotalCount}
+                hasMore={chatsHasMore}
+                loading={srvChatsLoading}
+                loadingMore={srvChatsLoadingMore}
+                onLoadMore={handleLoadMoreChats}
                 selectedChatId={selectedChatId}
                 onSelectChat={handleSelectChat}
                 searchQuery={searchQuery}
@@ -398,7 +576,7 @@ export default function App() {
                 filter={chatFilter}
                 onFilterChange={setChatFilter}
                 sourceLabel={archive.metadata.source_label}
-                auditCount={auditEvents.length}
+                auditCount={auditBadgeCount}
                 onOpenAudit={() => setSection('audit')}
                 onOpenSourceConfig={() => setSection('schema')}
               />
@@ -412,6 +590,8 @@ export default function App() {
               {selectedChat ? (
                 <ChatThreadPane
                   chat={selectedChat}
+                  authToken={authToken}
+                  serverPaged={serverPaged}
                   selectedMessageId={selectedMessage?.id ?? null}
                   highlightedMessageId={highlightedMessageId}
                   onInspectMessage={handleInspectMessage}
@@ -434,8 +614,7 @@ export default function App() {
                     Selecciona una conversación
                   </h2>
                   <p className="mt-1.5 text-sm text-[#4a5d56] dark:text-[#8ca39b] max-w-sm">
-                    Explora mensajes, comparativas de edición, estados y
-                    registros eliminados en modo solo lectura.
+                    Los chats y mensajes más recientes aparecen primero con carga progresiva al hacer scroll.
                   </p>
                 </div>
               )}
@@ -455,16 +634,29 @@ export default function App() {
           </>
         )}
 
-        {section === 'statuses' && <StatusesView statuses={archive.statuses} />}
+        {section === 'statuses' && (
+          <StatusesView
+            statuses={archive.statuses}
+            authToken={authToken}
+            serverPaged={serverPaged}
+          />
+        )}
 
         {section === 'audit' && (
-          <AuditView events={auditEvents} onJumpToEvent={handleJumpToEvent} />
+          <AuditView
+            events={auditEvents}
+            authToken={authToken}
+            serverPaged={serverPaged}
+            onJumpToEvent={handleJumpToEvent}
+          />
         )}
 
         {section === 'profiles' && (
           <ProfilesView
             contacts={archive.trackedContacts ?? []}
             events={archive.profileEvents ?? []}
+            authToken={authToken}
+            serverPaged={serverPaged}
             onOpenImage={(url, caption) => setLightboxImage({ url, caption })}
           />
         )}

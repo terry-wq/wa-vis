@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
+  Loader2,
   Search,
   Trash2,
   UserCircle2,
@@ -9,11 +10,14 @@ import {
 } from 'lucide-react';
 import { ProfilePicEvent, TrackedContactProfile } from '../types/archive';
 import { formatDateTime, formatShortDate } from '../utils/formatters';
+import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
 
 interface ProfilesViewProps {
   contacts: TrackedContactProfile[];
   events: ProfilePicEvent[];
+  authToken?: string | null;
+  serverPaged?: boolean;
   onOpenImage: (url: string, caption: string) => void;
 }
 
@@ -27,25 +31,64 @@ interface UnifiedProfile {
   isGroup: boolean;
   tieneFoto: boolean;
   avatar_url?: string;
-  events: ProfilePicEvent[];
+  eventCount: number;
   changesCount: number;
   deletedCount: number;
   lastTimestamp: string;
+  events?: ProfilePicEvent[];
 }
 
 type ProfileFilter = 'all' | 'changes' | 'deleted' | 'groups';
 
+const PROFILES_PAGE_SIZE = 25;
+const EVENTS_PAGE_SIZE = 18;
+
 export const ProfilesView: React.FC<ProfilesViewProps> = ({
   contacts,
   events,
+  authToken = null,
+  serverPaged = false,
   onOpenImage,
 }) => {
   const [query, setQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [filter, setFilter] = useState<ProfileFilter>('all');
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  const profiles = useMemo<UnifiedProfile[]>(() => {
+  // Estado paginado del servidor (perfiles)
+  const [srvProfiles, setSrvProfiles] = useState<UnifiedProfile[]>([]);
+  const [srvProfilesTotal, setSrvProfilesTotal] = useState(0);
+  const [srvTotalEvents, setSrvTotalEvents] = useState(0);
+  const [srvTotalRemoved, setSrvTotalRemoved] = useState(0);
+  const [srvProfilesHasMore, setSrvProfilesHasMore] = useState(false);
+  const [srvProfilesOffset, setSrvProfilesOffset] = useState(0);
+  const [loadingProfiles, setLoadingProfiles] = useState(false);
+  const [loadingMoreProfiles, setLoadingMoreProfiles] = useState(false);
+
+  // Estado paginado del servidor (eventos de foto del perfil seleccionado)
+  const [srvEvents, setSrvEvents] = useState<ProfilePicEvent[]>([]);
+  const [srvEventsTotal, setSrvEventsTotal] = useState(0);
+  const [srvEventsHasMore, setSrvEventsHasMore] = useState(false);
+  const [srvEventsOffset, setSrvEventsOffset] = useState(0);
+  const [loadingEvents, setLoadingEvents] = useState(false);
+  const [loadingMoreEvents, setLoadingMoreEvents] = useState(false);
+
+  // Contadores locales
+  const [localProfilesLimit, setLocalProfilesLimit] = useState(PROFILES_PAGE_SIZE);
+  const [localEventsLimit, setLocalEventsLimit] = useState(EVENTS_PAGE_SIZE);
+
+  const [profilesRoot, setProfilesRoot] = useState<HTMLDivElement | null>(null);
+  const [eventsRoot, setEventsRoot] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [query]);
+
+  // Agrupación local (modo ejemplo o snapshot importado)
+  const localProfilesAll = useMemo<UnifiedProfile[]>(() => {
+    if (serverPaged) return [];
     const map = new Map<string, UnifiedProfile>();
     const keyByJid = new Map<string, string>();
 
@@ -63,10 +106,11 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         isGroup: c.jid.endsWith('@g.us'),
         tieneFoto: c.tiene_foto,
         avatar_url: c.avatar_url,
-        events: [],
+        eventCount: 0,
         changesCount: 0,
         deletedCount: 0,
         lastTimestamp: c.actualizado_en || c.ultima_revision || '',
+        events: [],
       });
     }
 
@@ -93,58 +137,55 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           isGroup: ev.jid.endsWith('@g.us'),
           tieneFoto: ev.evento !== 'eliminada',
           avatar_url: ev.media_url,
-          events: [],
+          eventCount: 0,
           changesCount: 0,
           deletedCount: 0,
           lastTimestamp: ev.timestamp,
+          events: [],
         };
         map.set(targetKey, prof);
         if (ev.jid) keyByJid.set(ev.jid, targetKey);
       }
 
-      prof.events.push(ev);
+      prof.events!.push(ev);
+      prof.eventCount += 1;
       if (ev.evento === 'cambio') prof.changesCount += 1;
       if (ev.evento === 'eliminada') prof.deletedCount += 1;
       if (!prof.avatar_url && ev.media_url) prof.avatar_url = ev.media_url;
       if (
         !prof.lastTimestamp ||
-        new Date(ev.timestamp).getTime() >
-          new Date(prof.lastTimestamp).getTime()
+        new Date(ev.timestamp).getTime() > new Date(prof.lastTimestamp).getTime()
       ) {
         prof.lastTimestamp = ev.timestamp;
       }
     }
 
-    const list = Array.from(map.values()).map((p) => {
-      const sortedEvents = [...p.events].sort(
+    return Array.from(map.values())
+      .map((p) => {
+        const sortedEvents = [...(p.events ?? [])].sort(
+          (a, b) =>
+            new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+        );
+        const latestWithUrl = sortedEvents.find(
+          (e) => e.evento !== 'eliminada' && e.media_url
+        );
+        return {
+          ...p,
+          avatar_url: p.avatar_url || latestWithUrl?.media_url,
+          events: sortedEvents,
+        };
+      })
+      .sort(
         (a, b) =>
-          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+          new Date(b.lastTimestamp || 0).getTime() -
+          new Date(a.lastTimestamp || 0).getTime()
       );
-      const latestWithUrl = sortedEvents.find(
-        (e) => e.evento !== 'eliminada' && e.media_url
-      );
-      return {
-        ...p,
-        avatar_url: p.avatar_url || latestWithUrl?.media_url,
-        events: sortedEvents,
-      };
-    });
+  }, [serverPaged, contacts, events]);
 
-    return list.sort((a, b) => {
-      if (b.events.length !== a.events.length) {
-        return b.events.length - a.events.length;
-      }
-      return (
-        new Date(b.lastTimestamp || 0).getTime() -
-        new Date(a.lastTimestamp || 0).getTime()
-      );
-    });
-  }, [contacts, events]);
-
-  const filteredProfiles = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return profiles.filter((p) => {
-      if (filter === 'changes' && p.changesCount === 0 && p.events.length < 2) {
+  const localFilteredProfiles = useMemo(() => {
+    const q = debouncedQuery.toLowerCase();
+    return localProfilesAll.filter((p) => {
+      if (filter === 'changes' && p.changesCount === 0 && p.eventCount < 2) {
         return false;
       }
       if (filter === 'deleted' && p.deletedCount === 0) return false;
@@ -157,23 +198,278 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
         p.grupos.toLowerCase().includes(q)
       );
     });
-  }, [profiles, query, filter]);
+  }, [localProfilesAll, debouncedQuery, filter]);
+
+  // Carga paginada de perfiles desde el servidor
+  useEffect(() => {
+    setLocalProfilesLimit(PROFILES_PAGE_SIZE);
+    if (!serverPaged || !authToken) return;
+
+    let cancelled = false;
+    setLoadingProfiles(true);
+    setSrvProfiles([]);
+    setSrvProfilesOffset(0);
+    setSrvProfilesHasMore(false);
+
+    const params = new URLSearchParams({
+      limit: String(PROFILES_PAGE_SIZE),
+      offset: '0',
+      filter,
+      q: debouncedQuery,
+    });
+
+    fetch(`/api/profiles?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          profiles: UnifiedProfile[];
+          total: number;
+          totalEvents: number;
+          totalRemoved: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          if (cancelled) return;
+          setSrvProfiles(data.profiles ?? []);
+          setSrvProfilesTotal(data.total ?? 0);
+          setSrvTotalEvents(data.totalEvents ?? 0);
+          setSrvTotalRemoved(data.totalRemoved ?? 0);
+          setSrvProfilesHasMore(Boolean(data.hasMore));
+          setSrvProfilesOffset(data.nextOffset ?? 0);
+          if (
+            data.profiles?.length > 0 &&
+            (!selectedKey || !data.profiles.some((p) => p.key === selectedKey))
+          ) {
+            setSelectedKey(data.profiles[0].key);
+          }
+        }
+      )
+      .catch(() => {
+        if (!cancelled) setSrvProfiles([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingProfiles(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverPaged, authToken, filter, debouncedQuery]);
+
+  const loadMoreProfiles = useCallback(() => {
+    if (loadingProfiles || loadingMoreProfiles) return;
+    if (!serverPaged || !authToken) {
+      if (localProfilesLimit < localFilteredProfiles.length) {
+        setLocalProfilesLimit((p) => p + PROFILES_PAGE_SIZE);
+      }
+      return;
+    }
+    if (!srvProfilesHasMore) return;
+
+    setLoadingMoreProfiles(true);
+    const params = new URLSearchParams({
+      limit: String(PROFILES_PAGE_SIZE),
+      offset: String(srvProfilesOffset),
+      filter,
+      q: debouncedQuery,
+    });
+
+    fetch(`/api/profiles?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          profiles: UnifiedProfile[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          setSrvProfiles((prev) => {
+            const seen = new Set(prev.map((p) => p.key));
+            return [...prev, ...(data.profiles ?? []).filter((p) => !seen.has(p.key))];
+          });
+          setSrvProfilesTotal(data.total ?? 0);
+          setSrvProfilesHasMore(Boolean(data.hasMore));
+          setSrvProfilesOffset(data.nextOffset ?? 0);
+        }
+      )
+      .finally(() => setLoadingMoreProfiles(false));
+  }, [
+    loadingProfiles,
+    loadingMoreProfiles,
+    serverPaged,
+    authToken,
+    localProfilesLimit,
+    localFilteredProfiles.length,
+    srvProfilesHasMore,
+    srvProfilesOffset,
+    filter,
+    debouncedQuery,
+  ]);
 
   useEffect(() => {
-    if (selectedKey && profiles.some((p) => p.key === selectedKey)) return;
-    setSelectedKey(profiles[0]?.key ?? null);
-  }, [profiles, selectedKey]);
+    if (!serverPaged && localProfilesAll.length > 0) {
+      if (!selectedKey || !localProfilesAll.some((p) => p.key === selectedKey)) {
+        setSelectedKey(localProfilesAll[0].key);
+      }
+    }
+  }, [serverPaged, localProfilesAll, selectedKey]);
 
-  const selectedProfile = useMemo(
-    () => profiles.find((p) => p.key === selectedKey) ?? null,
-    [profiles, selectedKey]
-  );
+  const profilesList = serverPaged
+    ? srvProfiles
+    : localFilteredProfiles.slice(0, localProfilesLimit);
+  const profilesHasMore = serverPaged
+    ? srvProfilesHasMore
+    : localProfilesLimit < localFilteredProfiles.length;
+  const profilesTotalCount = serverPaged
+    ? srvProfilesTotal
+    : localFilteredProfiles.length;
 
-  const totalRemoved = events.filter((e) => e.evento === 'eliminada').length;
+  const selectedProfile = useMemo(() => {
+    const src = serverPaged ? srvProfiles : localProfilesAll;
+    return src.find((p) => p.key === selectedKey) ?? null;
+  }, [serverPaged, srvProfiles, localProfilesAll, selectedKey]);
+
+  // Carga paginada del historial de fotos del perfil seleccionado (más reciente primero)
+  useEffect(() => {
+    setLocalEventsLimit(EVENTS_PAGE_SIZE);
+    if (!serverPaged || !authToken || !selectedProfile) return;
+
+    let cancelled = false;
+    setLoadingEvents(true);
+    setSrvEvents([]);
+    setSrvEventsOffset(0);
+    setSrvEventsHasMore(false);
+
+    const params = new URLSearchParams({
+      key: selectedProfile.key,
+      jid: selectedProfile.jid || '',
+      limit: String(EVENTS_PAGE_SIZE),
+      offset: '0',
+    });
+
+    fetch(`/api/profiles/events?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          events: ProfilePicEvent[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          if (cancelled) return;
+          setSrvEvents(data.events ?? []);
+          setSrvEventsTotal(data.total ?? 0);
+          setSrvEventsHasMore(Boolean(data.hasMore));
+          setSrvEventsOffset(data.nextOffset ?? 0);
+        }
+      )
+      .catch(() => {
+        if (!cancelled) setSrvEvents([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEvents(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverPaged, authToken, selectedProfile?.key, selectedProfile?.jid]);
+
+  const localEventsAll = selectedProfile?.events ?? [];
+  const visibleEvents = serverPaged
+    ? srvEvents
+    : localEventsAll.slice(0, localEventsLimit);
+  const eventsHasMore = serverPaged
+    ? srvEventsHasMore
+    : localEventsLimit < localEventsAll.length;
+  const eventsTotal = serverPaged ? srvEventsTotal : localEventsAll.length;
+
+  const loadMoreEvents = useCallback(() => {
+    if (loadingEvents || loadingMoreEvents || !selectedProfile) return;
+    if (!serverPaged || !authToken) {
+      if (localEventsLimit < localEventsAll.length) {
+        setLocalEventsLimit((p) => p + EVENTS_PAGE_SIZE);
+      }
+      return;
+    }
+    if (!srvEventsHasMore) return;
+
+    setLoadingMoreEvents(true);
+    const params = new URLSearchParams({
+      key: selectedProfile.key,
+      jid: selectedProfile.jid || '',
+      limit: String(EVENTS_PAGE_SIZE),
+      offset: String(srvEventsOffset),
+    });
+
+    fetch(`/api/profiles/events?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          events: ProfilePicEvent[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          setSrvEvents((prev) => {
+            const seen = new Set(prev.map((e) => `${e.id_registro}_${e.timestamp}`));
+            return [
+              ...prev,
+              ...(data.events ?? []).filter(
+                (e) => !seen.has(`${e.id_registro}_${e.timestamp}`)
+              ),
+            ];
+          });
+          setSrvEventsTotal(data.total ?? 0);
+          setSrvEventsHasMore(Boolean(data.hasMore));
+          setSrvEventsOffset(data.nextOffset ?? 0);
+        }
+      )
+      .finally(() => setLoadingMoreEvents(false));
+  }, [
+    loadingEvents,
+    loadingMoreEvents,
+    selectedProfile,
+    serverPaged,
+    authToken,
+    localEventsLimit,
+    localEventsAll.length,
+    srvEventsHasMore,
+    srvEventsOffset,
+  ]);
+
+  const profilesSentinelRef = useInfiniteSentinel<HTMLDivElement>({
+    hasMore: profilesHasMore,
+    loading: loadingProfiles || loadingMoreProfiles,
+    onLoadMore: loadMoreProfiles,
+    root: profilesRoot,
+  });
+
+  const eventsSentinelRef = useInfiniteSentinel<HTMLDivElement>({
+    hasMore: eventsHasMore,
+    loading: loadingEvents || loadingMoreEvents,
+    onLoadMore: loadMoreEvents,
+    root: eventsRoot,
+  });
+
+  const totalEventsDisplay = serverPaged ? srvTotalEvents : events.length;
+  const totalRemovedDisplay = serverPaged
+    ? srvTotalRemoved
+    : events.filter((e) => e.evento === 'eliminada').length;
 
   return (
     <div className="flex-1 flex min-w-0 h-full bg-[#f4f7f5] dark:bg-[#0b1110]">
-      {/* Columna izquierda: lista de perfiles y grupos */}
+      {/* Columna izquierda: lista de perfiles y grupos (más reciente primero + infinite scroll) */}
       <section
         aria-label="Lista de perfiles monitoreados"
         className={`${
@@ -186,12 +482,12 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               Fotos de perfil
             </h1>
             <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] shrink-0">
-              {profiles.length} perfiles
+              {profilesTotalCount} perfiles
             </span>
           </div>
           <p className="mt-0.5 text-[12px] text-[#5c716a] dark:text-[#849b93] font-mono tabular-nums">
-            {events.length} registros
-            {totalRemoved > 0 ? ` · ${totalRemoved} eliminadas` : ''}
+            {totalEventsDisplay} registros
+            {totalRemovedDisplay > 0 ? ` · ${totalRemovedDisplay} eliminadas` : ''}
           </p>
 
           <div className="relative mt-3.5">
@@ -246,8 +542,16 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4">
-          {filteredProfiles.length === 0 ? (
+        <div
+          ref={setProfilesRoot}
+          className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4"
+        >
+          {loadingProfiles && profilesList.length === 0 ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+              <span>Cargando perfiles recientes...</span>
+            </div>
+          ) : profilesList.length === 0 ? (
             <div className="px-6 py-14 text-center">
               <p className="text-sm font-medium text-[#283c36] dark:text-[#c7dad3]">
                 Sin perfiles coincidentes
@@ -257,81 +561,104 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
-              {filteredProfiles.map((prof) => {
-                const selected = prof.key === selectedKey;
-                return (
-                  <li key={prof.key}>
+            <>
+              <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
+                {profilesList.map((prof) => {
+                  const selected = prof.key === selectedKey;
+                  return (
+                    <li key={prof.key}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedKey(prof.key);
+                          setMobileDetailOpen(true);
+                        }}
+                        className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#eaf3ef] dark:bg-[#162823]'
+                            : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
+                        }`}
+                      >
+                        <Avatar
+                          name={prof.nombre}
+                          src={prof.avatar_url}
+                          isGroup={prof.isGroup}
+                          size="md"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold truncate ${
+                                selected
+                                  ? 'text-[#084737] dark:text-[#eaf7f2]'
+                                  : 'text-[#10201b] dark:text-[#eaf2ef]'
+                              }`}
+                            >
+                              {prof.nombre}
+                            </span>
+                            {prof.lastTimestamp && (
+                              <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
+                                {formatShortDate(prof.lastTimestamp)}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[12px] font-mono truncate text-[#52665f] dark:text-[#91a8a0]">
+                            {prof.telefono || prof.jid}
+                          </p>
+                          <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
+                            <span>
+                              {prof.eventCount}{' '}
+                              {prof.eventCount === 1 ? 'foto' : 'fotos'}
+                            </span>
+                            {prof.deletedCount > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
+                                  <Trash2 className="w-3 h-3" />
+                                  {prof.deletedCount} elim.
+                                </span>
+                              </>
+                            )}
+                            {prof.isGroup && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Grupo</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {profilesHasMore && (
+                <div
+                  ref={profilesSentinelRef}
+                  className="py-4 flex items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]"
+                >
+                  {loadingMoreProfiles ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                      <span>Cargando más perfiles...</span>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedKey(prof.key);
-                        setMobileDetailOpen(true);
-                      }}
-                      className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-[#eaf3ef] dark:bg-[#162823]'
-                          : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
-                      }`}
+                      onClick={loadMoreProfiles}
+                      className="text-[#0d7a5f] dark:text-[#44cfab] hover:underline cursor-pointer"
                     >
-                      <Avatar
-                        name={prof.nombre}
-                        src={prof.avatar_url}
-                        isGroup={prof.isGroup}
-                        size="md"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span
-                            className={`text-sm font-semibold truncate ${
-                              selected
-                                ? 'text-[#084737] dark:text-[#eaf7f2]'
-                                : 'text-[#10201b] dark:text-[#eaf2ef]'
-                            }`}
-                          >
-                            {prof.nombre}
-                          </span>
-                          {prof.lastTimestamp && (
-                            <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
-                              {formatShortDate(prof.lastTimestamp)}
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 text-[12px] font-mono truncate text-[#52665f] dark:text-[#91a8a0]">
-                          {prof.telefono || prof.jid}
-                        </p>
-                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
-                          <span>
-                            {prof.events.length}{' '}
-                            {prof.events.length === 1 ? 'foto' : 'fotos'}
-                          </span>
-                          {prof.deletedCount > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-                                <Trash2 className="w-3 h-3" />
-                                {prof.deletedCount} elim.
-                              </span>
-                            </>
-                          )}
-                          {prof.isGroup && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span>Grupo</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                      Cargar más perfiles
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>
 
-      {/* Panel derecho: historial cronológico de cambios de foto del perfil seleccionado */}
+      {/* Panel derecho: historial cronológico descendente de fotos del perfil */}
       <section
         aria-label="Historial de fotos del perfil"
         className={`${
@@ -347,7 +674,7 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               Selecciona un perfil
             </h2>
             <p className="mt-1.5 text-sm text-[#4a5d56] dark:text-[#8ca39b] max-w-sm">
-              Revisa la foto actual y el historial cronológico de cambios o eliminaciones para cada contacto o grupo.
+              Revisa las fotos más recientes primero y desliza para ver cambios anteriores.
             </p>
           </div>
         ) : (
@@ -405,16 +732,24 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
               </div>
               <div className="hidden sm:block text-right shrink-0">
                 <p className="text-lg font-display font-semibold tabular-nums text-[#10201b] dark:text-[#eaf2ef]">
-                  {selectedProfile.events.length}
+                  {selectedProfile.eventCount}
                 </p>
                 <p className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93]">
-                  {selectedProfile.events.length === 1 ? 'evento' : 'eventos'}
+                  {selectedProfile.eventCount === 1 ? 'evento' : 'eventos'}
                 </p>
               </div>
             </header>
 
-            <div className="flex-1 overflow-y-auto slim-scroll px-5 sm:px-7 py-6 pb-24 md:pb-8">
-              {selectedProfile.events.length === 0 ? (
+            <div
+              ref={setEventsRoot}
+              className="flex-1 overflow-y-auto slim-scroll px-5 sm:px-7 py-6 pb-24 md:pb-8"
+            >
+              {loadingEvents && visibleEvents.length === 0 ? (
+                <div className="py-20 flex flex-col items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                  <span>Cargando fotos más recientes...</span>
+                </div>
+              ) : visibleEvents.length === 0 ? (
                 <div className="py-16 text-center max-w-md mx-auto rounded-2xl bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] px-6">
                   <Camera className="w-7 h-7 mx-auto text-[#6d827a]" />
                   <p className="mt-3 text-sm font-medium">
@@ -425,95 +760,119 @@ export const ProfilesView: React.FC<ProfilesViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="max-w-5xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
-                  {selectedProfile.events.map((ev, idx) => {
-                    const isLatest = idx === 0;
-                    const eventLabel =
-                      ev.evento === 'inicial'
-                        ? 'Foto inicial'
-                        : ev.evento === 'cambio'
-                        ? 'Cambio de foto'
-                        : 'Foto eliminada';
+                <>
+                  <div className="max-w-5xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5">
+                    {visibleEvents.map((ev, idx) => {
+                      const isLatest = idx === 0;
+                      const eventLabel =
+                        ev.evento === 'inicial'
+                          ? 'Foto inicial'
+                          : ev.evento === 'cambio'
+                          ? 'Cambio de foto'
+                          : 'Foto eliminada';
 
-                    return (
-                      <article
-                        key={`${ev.id_registro}_${idx}`}
-                        className="rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
-                      >
-                        <div className="aspect-square bg-[#edf2ef] dark:bg-[#15201d] relative overflow-hidden">
-                          {ev.media_url ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onOpenImage(
-                                  ev.media_url!,
-                                  `${selectedProfile.nombre} · ${eventLabel} (${ev.fecha_local || formatDateTime(ev.timestamp)})`
-                                )
-                              }
-                              className="w-full h-full block cursor-zoom-in"
-                            >
-                              <img
-                                src={ev.media_url}
-                                alt={`${selectedProfile.nombre} - ${eventLabel}`}
-                                referrerPolicy="no-referrer"
-                                className={`w-full h-full object-cover hover:scale-[1.02] transition-transform duration-300 ${
-                                  ev.evento === 'eliminada'
-                                    ? 'opacity-60 grayscale'
-                                    : ''
-                                }`}
-                              />
-                            </button>
-                          ) : (
-                            <div className="w-full h-full flex flex-col items-center justify-center text-[#5c716a] dark:text-[#849b93] px-4 text-center">
-                              <UserCircle2 className="w-10 h-10 opacity-60" />
-                              <span className="mt-2 text-xs font-mono truncate max-w-full">
-                                {ev.ruta_archivo
-                                  ? ev.ruta_archivo.split(/[\\/]/).pop()
-                                  : 'Sin imagen local'}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="p-4 space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span
-                              className={`text-xs font-semibold inline-flex items-center gap-1 ${
-                                ev.evento === 'eliminada'
-                                  ? 'text-rose-700 dark:text-rose-400'
-                                  : ev.evento === 'cambio'
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-[#0d7a5f] dark:text-[#44cfab]'
-                              }`}
-                            >
-                              {ev.evento === 'eliminada' && (
-                                <Trash2 className="w-3 h-3" />
-                              )}
-                              {eventLabel}
-                            </span>
-                            {isLatest && (
-                              <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93]">
-                                Más reciente
-                              </span>
+                      return (
+                        <article
+                          key={`${ev.id_registro}_${idx}`}
+                          className="rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
+                        >
+                          <div className="aspect-square bg-[#edf2ef] dark:bg-[#15201d] relative overflow-hidden">
+                            {ev.media_url ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenImage(
+                                    ev.media_url!,
+                                    `${selectedProfile.nombre} · ${eventLabel} (${ev.fecha_local || formatDateTime(ev.timestamp)})`
+                                  )
+                                }
+                                className="w-full h-full block cursor-zoom-in"
+                              >
+                                <img
+                                  src={ev.media_url}
+                                  alt={`${selectedProfile.nombre} - ${eventLabel}`}
+                                  referrerPolicy="no-referrer"
+                                  className={`w-full h-full object-cover hover:scale-[1.02] transition-transform duration-300 ${
+                                    ev.evento === 'eliminada'
+                                      ? 'opacity-60 grayscale'
+                                      : ''
+                                  }`}
+                                />
+                              </button>
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center text-[#5c716a] dark:text-[#849b93] px-4 text-center">
+                                <UserCircle2 className="w-10 h-10 opacity-60" />
+                                <span className="mt-2 text-xs font-mono truncate max-w-full">
+                                  {ev.ruta_archivo
+                                    ? ev.ruta_archivo.split(/[\\/]/).pop()
+                                    : 'Sin imagen local'}
+                                </span>
+                              </div>
                             )}
                           </div>
 
-                          <p className="text-[12px] font-mono tabular-nums text-[#1e322c] dark:text-[#dcebe5]">
-                            {ev.fecha_local || formatDateTime(ev.timestamp)}
-                          </p>
+                          <div className="p-4 space-y-1.5">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <span
+                                className={`text-xs font-semibold inline-flex items-center gap-1 ${
+                                  ev.evento === 'eliminada'
+                                    ? 'text-rose-700 dark:text-rose-400'
+                                    : ev.evento === 'cambio'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-[#0d7a5f] dark:text-[#44cfab]'
+                                }`}
+                              >
+                                {ev.evento === 'eliminada' && (
+                                  <Trash2 className="w-3 h-3" />
+                                )}
+                                {eventLabel}
+                              </span>
+                              {isLatest && (
+                                <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93]">
+                                  Más reciente
+                                </span>
+                              )}
+                            </div>
 
-                          {(ev.ruta_archivo || ev.sha256) && (
-                            <p className="text-[11px] font-mono truncate text-[#637870] dark:text-[#7f968e]">
-                              {ev.ruta_archivo
-                                ? ev.ruta_archivo.split(/[\\/]/).pop()
-                                : `sha256: ${ev.sha256?.slice(0, 12)}...`}
+                            <p className="text-[12px] font-mono tabular-nums text-[#1e322c] dark:text-[#dcebe5]">
+                              {ev.fecha_local || formatDateTime(ev.timestamp)}
                             </p>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+
+                            {(ev.ruta_archivo || ev.sha256) && (
+                              <p className="text-[11px] font-mono truncate text-[#637870] dark:text-[#7f968e]">
+                                {ev.ruta_archivo
+                                  ? ev.ruta_archivo.split(/[\\/]/).pop()
+                                  : `sha256: ${ev.sha256?.slice(0, 12)}...`}
+                              </p>
+                            )}
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+
+                  {eventsHasMore && (
+                    <div
+                      ref={eventsSentinelRef}
+                      className="max-w-5xl py-6 flex items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]"
+                    >
+                      {loadingMoreEvents ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                          <span>Cargando fotos anteriores...</span>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={loadMoreEvents}
+                          className="px-4 py-1.5 rounded-lg border border-[#d6e0da] dark:border-[#24342f] bg-white dark:bg-[#111917] text-[#0d7a5f] dark:text-[#44cfab] cursor-pointer"
+                        >
+                          Cargar fotos anteriores ({eventsTotal - visibleEvents.length} restantes)
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </>

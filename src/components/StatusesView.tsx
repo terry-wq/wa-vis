@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -6,16 +6,20 @@ import {
   CircleDot,
   Clock,
   Eye,
+  Loader2,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { ArchivedStatus } from '../types/archive';
 import { formatDateTime, formatShortDate, formatTime } from '../utils/formatters';
+import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
 
 interface StatusesViewProps {
   statuses: ArchivedStatus[];
+  authToken?: string | null;
+  serverPaged?: boolean;
 }
 
 interface StatusContactGroup {
@@ -23,14 +27,18 @@ interface StatusContactGroup {
   jid: string;
   name: string;
   avatar_url?: string;
-  items: ArchivedStatus[];
+  totalCount: number;
   deletedCount: number;
   lastPostedAt: string;
   latestText: string;
+  items?: ArchivedStatus[];
 }
 
 type ContactFilter = 'all' | 'deleted';
 type ItemFilter = 'all' | 'image' | 'text' | 'deleted';
+
+const CONTACTS_PAGE_SIZE = 25;
+const ITEMS_PAGE_SIZE = 18;
 
 function getDisplayPhone(jid: string): string {
   if (!jid || jid.endsWith('@g.us')) return jid;
@@ -41,8 +49,13 @@ function getDisplayPhone(jid: string): string {
   return jid;
 }
 
-export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
+export const StatusesView: React.FC<StatusesViewProps> = ({
+  statuses,
+  authToken = null,
+  serverPaged = false,
+}) => {
   const [contactQuery, setContactQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
   const [contactFilter, setContactFilter] = useState<ContactFilter>('all');
   const [itemFilter, setItemFilter] = useState<ItemFilter>('all');
   const [selectedContactKey, setSelectedContactKey] = useState<string | null>(null);
@@ -50,23 +63,55 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [showJson, setShowJson] = useState(false);
 
-  const contactGroups = useMemo<StatusContactGroup[]>(() => {
+  // Server-paged state (contacts)
+  const [srvContacts, setSrvContacts] = useState<StatusContactGroup[]>([]);
+  const [srvContactsTotal, setSrvContactsTotal] = useState(0);
+  const [srvTotalStatuses, setSrvTotalStatuses] = useState(0);
+  const [srvTotalDeleted, setSrvTotalDeleted] = useState(0);
+  const [srvContactsHasMore, setSrvContactsHasMore] = useState(false);
+  const [srvContactsOffset, setSrvContactsOffset] = useState(0);
+  const [loadingContacts, setLoadingContacts] = useState(false);
+  const [loadingMoreContacts, setLoadingMoreContacts] = useState(false);
+
+  // Server-paged state (items for selected contact)
+  const [srvItems, setSrvItems] = useState<ArchivedStatus[]>([]);
+  const [srvItemsTotal, setSrvItemsTotal] = useState(0);
+  const [srvItemsHasMore, setSrvItemsHasMore] = useState(false);
+  const [srvItemsOffset, setSrvItemsOffset] = useState(0);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [loadingMoreItems, setLoadingMoreItems] = useState(false);
+
+  // Local pagination counts
+  const [localContactLimit, setLocalContactLimit] = useState(CONTACTS_PAGE_SIZE);
+  const [localItemLimit, setLocalItemLimit] = useState(ITEMS_PAGE_SIZE);
+
+  const [contactsRoot, setContactsRoot] = useState<HTMLDivElement | null>(null);
+  const [itemsRoot, setItemsRoot] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedQuery(contactQuery.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [contactQuery]);
+
+  // Agrupamiento local (modo ejemplo o snapshot importado)
+  const localGroupsAll = useMemo<StatusContactGroup[]>(() => {
+    if (serverPaged) return [];
     const map = new Map<string, StatusContactGroup>();
     for (const s of statuses) {
       const key = (s.contact_jid || s.contact_name || 'desconocido').trim();
       const existing = map.get(key);
       if (existing) {
-        existing.items.push(s);
-        if (!existing.avatar_url && s.avatar_url) {
-          existing.avatar_url = s.avatar_url;
-        }
+        existing.items!.push(s);
+        existing.totalCount += 1;
+        if (!existing.avatar_url && s.avatar_url) existing.avatar_url = s.avatar_url;
         if (s.deleted_early) existing.deletedCount += 1;
         if (
           new Date(s.posted_at).getTime() >
           new Date(existing.lastPostedAt).getTime()
         ) {
           existing.lastPostedAt = s.posted_at;
-          existing.latestText = s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado');
+          existing.latestText =
+            s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado');
         }
       } else {
         map.set(key, {
@@ -74,65 +119,311 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
           jid: s.contact_jid,
           name: s.contact_name || getDisplayPhone(s.contact_jid) || 'Contacto',
           avatar_url: s.avatar_url,
-          items: [s],
+          totalCount: 1,
           deletedCount: s.deleted_early ? 1 : 0,
           lastPostedAt: s.posted_at,
-          latestText: s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado'),
+          latestText:
+            s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado'),
+          items: [s],
         });
       }
     }
 
-    const groups = Array.from(map.values()).map((g) => ({
-      ...g,
-      items: g.items.sort(
+    return Array.from(map.values())
+      .map((g) => ({
+        ...g,
+        items: g.items!.sort(
+          (a, b) =>
+            new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime()
+        ),
+      }))
+      .sort(
         (a, b) =>
-          new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime()
-      ),
-    }));
+          new Date(b.lastPostedAt).getTime() - new Date(a.lastPostedAt).getTime()
+      );
+  }, [serverPaged, statuses]);
 
-    return groups.sort(
-      (a, b) =>
-        new Date(b.lastPostedAt).getTime() - new Date(a.lastPostedAt).getTime()
-    );
-  }, [statuses]);
-
-  const filteredContacts = useMemo(() => {
-    const q = contactQuery.trim().toLowerCase();
-    return contactGroups.filter((g) => {
+  const localFilteredContacts = useMemo(() => {
+    const q = debouncedQuery.toLowerCase();
+    return localGroupsAll.filter((g) => {
       if (contactFilter === 'deleted' && g.deletedCount === 0) return false;
       if (!q) return true;
       return (
         g.name.toLowerCase().includes(q) ||
         g.jid.toLowerCase().includes(q) ||
-        g.items.some((item) => item.text.toLowerCase().includes(q))
+        (g.items ?? []).some((i) => i.text.toLowerCase().includes(q))
       );
     });
-  }, [contactGroups, contactQuery, contactFilter]);
+  }, [localGroupsAll, debouncedQuery, contactFilter]);
 
+  // Carga paginada de contactos (servidor)
   useEffect(() => {
-    if (
-      selectedContactKey &&
-      contactGroups.some((g) => g.key === selectedContactKey)
-    ) {
+    setLocalContactLimit(CONTACTS_PAGE_SIZE);
+    if (!serverPaged || !authToken) return;
+
+    let cancelled = false;
+    setLoadingContacts(true);
+    setSrvContacts([]);
+    setSrvContactsOffset(0);
+    setSrvContactsHasMore(false);
+
+    const params = new URLSearchParams({
+      limit: String(CONTACTS_PAGE_SIZE),
+      offset: '0',
+      filter: contactFilter,
+      q: debouncedQuery,
+    });
+
+    fetch(`/api/status-contacts?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          contacts: StatusContactGroup[];
+          total: number;
+          totalStatuses: number;
+          totalDeleted: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          if (cancelled) return;
+          setSrvContacts(data.contacts ?? []);
+          setSrvContactsTotal(data.total ?? 0);
+          setSrvTotalStatuses(data.totalStatuses ?? 0);
+          setSrvTotalDeleted(data.totalDeleted ?? 0);
+          setSrvContactsHasMore(Boolean(data.hasMore));
+          setSrvContactsOffset(data.nextOffset ?? 0);
+          if (
+            data.contacts?.length > 0 &&
+            (!selectedContactKey ||
+              !data.contacts.some((c) => c.key === selectedContactKey))
+          ) {
+            setSelectedContactKey(data.contacts[0].key);
+          }
+        }
+      )
+      .catch(() => {
+        if (!cancelled) setSrvContacts([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingContacts(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverPaged, authToken, contactFilter, debouncedQuery]);
+
+  const loadMoreContacts = useCallback(() => {
+    if (loadingContacts || loadingMoreContacts) return;
+    if (!serverPaged || !authToken) {
+      if (localContactLimit < localFilteredContacts.length) {
+        setLocalContactLimit((p) => p + CONTACTS_PAGE_SIZE);
+      }
       return;
     }
-    setSelectedContactKey(contactGroups[0]?.key ?? null);
-  }, [contactGroups, selectedContactKey]);
+    if (!srvContactsHasMore) return;
 
-  const selectedGroup = useMemo(
-    () => contactGroups.find((g) => g.key === selectedContactKey) ?? null,
-    [contactGroups, selectedContactKey]
-  );
+    setLoadingMoreContacts(true);
+    const params = new URLSearchParams({
+      limit: String(CONTACTS_PAGE_SIZE),
+      offset: String(srvContactsOffset),
+      filter: contactFilter,
+      q: debouncedQuery,
+    });
 
-  const visibleItems = useMemo(() => {
-    if (!selectedGroup) return [];
+    fetch(`/api/status-contacts?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          contacts: StatusContactGroup[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          setSrvContacts((prev) => {
+            const seen = new Set(prev.map((c) => c.key));
+            return [...prev, ...(data.contacts ?? []).filter((c) => !seen.has(c.key))];
+          });
+          setSrvContactsTotal(data.total ?? 0);
+          setSrvContactsHasMore(Boolean(data.hasMore));
+          setSrvContactsOffset(data.nextOffset ?? 0);
+        }
+      )
+      .finally(() => setLoadingMoreContacts(false));
+  }, [
+    loadingContacts,
+    loadingMoreContacts,
+    serverPaged,
+    authToken,
+    localContactLimit,
+    localFilteredContacts.length,
+    srvContactsHasMore,
+    srvContactsOffset,
+    contactFilter,
+    debouncedQuery,
+  ]);
+
+  const contactsList = serverPaged
+    ? srvContacts
+    : localFilteredContacts.slice(0, localContactLimit);
+  const contactsHasMore = serverPaged
+    ? srvContactsHasMore
+    : localContactLimit < localFilteredContacts.length;
+  const contactsTotalCount = serverPaged
+    ? srvContactsTotal
+    : localFilteredContacts.length;
+
+  useEffect(() => {
+    if (!serverPaged && localGroupsAll.length > 0) {
+      if (!selectedContactKey || !localGroupsAll.some((g) => g.key === selectedContactKey)) {
+        setSelectedContactKey(localGroupsAll[0].key);
+      }
+    }
+  }, [serverPaged, localGroupsAll, selectedContactKey]);
+
+  const selectedGroup = useMemo(() => {
+    const source = serverPaged ? srvContacts : localGroupsAll;
+    return source.find((g) => g.key === selectedContactKey) ?? null;
+  }, [serverPaged, srvContacts, localGroupsAll, selectedContactKey]);
+
+  // Carga paginada de estados del contacto seleccionado (más reciente primero)
+  useEffect(() => {
+    setLocalItemLimit(ITEMS_PAGE_SIZE);
+    setActiveIndex(null);
+
+    if (!serverPaged || !authToken || !selectedContactKey) return;
+
+    let cancelled = false;
+    setLoadingItems(true);
+    setSrvItems([]);
+    setSrvItemsOffset(0);
+    setSrvItemsHasMore(false);
+
+    const params = new URLSearchParams({
+      contactKey: selectedContactKey,
+      limit: String(ITEMS_PAGE_SIZE),
+      offset: '0',
+      filter: itemFilter,
+    });
+
+    fetch(`/api/statuses?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          statuses: ArchivedStatus[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          if (cancelled) return;
+          setSrvItems(data.statuses ?? []);
+          setSrvItemsTotal(data.total ?? 0);
+          setSrvItemsHasMore(Boolean(data.hasMore));
+          setSrvItemsOffset(data.nextOffset ?? 0);
+        }
+      )
+      .catch(() => {
+        if (!cancelled) setSrvItems([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingItems(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [serverPaged, authToken, selectedContactKey, itemFilter]);
+
+  const localItemsFiltered = useMemo(() => {
+    if (serverPaged || !selectedGroup?.items) return [];
     return selectedGroup.items.filter((s) => {
       if (itemFilter === 'image') return s.kind === 'image';
       if (itemFilter === 'text') return s.kind === 'text';
       if (itemFilter === 'deleted') return s.deleted_early;
       return true;
     });
-  }, [selectedGroup, itemFilter]);
+  }, [serverPaged, selectedGroup, itemFilter]);
+
+  const visibleItems = serverPaged
+    ? srvItems
+    : localItemsFiltered.slice(0, localItemLimit);
+  const itemsHasMore = serverPaged
+    ? srvItemsHasMore
+    : localItemLimit < localItemsFiltered.length;
+  const itemsTotal = serverPaged ? srvItemsTotal : localItemsFiltered.length;
+
+  const loadMoreItems = useCallback(() => {
+    if (loadingItems || loadingMoreItems || !selectedContactKey) return;
+    if (!serverPaged || !authToken) {
+      if (localItemLimit < localItemsFiltered.length) {
+        setLocalItemLimit((p) => p + ITEMS_PAGE_SIZE);
+      }
+      return;
+    }
+    if (!srvItemsHasMore) return;
+
+    setLoadingMoreItems(true);
+    const params = new URLSearchParams({
+      contactKey: selectedContactKey,
+      limit: String(ITEMS_PAGE_SIZE),
+      offset: String(srvItemsOffset),
+      filter: itemFilter,
+    });
+
+    fetch(`/api/statuses?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then((r) => r.json())
+      .then(
+        (data: {
+          statuses: ArchivedStatus[];
+          total: number;
+          hasMore: boolean;
+          nextOffset: number;
+        }) => {
+          setSrvItems((prev) => {
+            const seen = new Set(prev.map((s) => s.id));
+            return [...prev, ...(data.statuses ?? []).filter((s) => !seen.has(s.id))];
+          });
+          setSrvItemsTotal(data.total ?? 0);
+          setSrvItemsHasMore(Boolean(data.hasMore));
+          setSrvItemsOffset(data.nextOffset ?? 0);
+        }
+      )
+      .finally(() => setLoadingMoreItems(false));
+  }, [
+    loadingItems,
+    loadingMoreItems,
+    selectedContactKey,
+    serverPaged,
+    authToken,
+    localItemLimit,
+    localItemsFiltered.length,
+    srvItemsHasMore,
+    srvItemsOffset,
+    itemFilter,
+  ]);
+
+  const contactsSentinelRef = useInfiniteSentinel<HTMLDivElement>({
+    hasMore: contactsHasMore,
+    loading: loadingContacts || loadingMoreContacts,
+    onLoadMore: loadMoreContacts,
+    root: contactsRoot,
+  });
+
+  const itemsSentinelRef = useInfiniteSentinel<HTMLDivElement>({
+    hasMore: itemsHasMore,
+    loading: loadingItems || loadingMoreItems,
+    onLoadMore: loadMoreItems,
+    root: itemsRoot,
+  });
 
   useEffect(() => {
     if (activeIndex === null) return;
@@ -162,11 +453,14 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
       ? visibleItems[activeIndex]
       : null;
 
-  const totalDeletedEarly = statuses.filter((s) => s.deleted_early).length;
+  const totalStatusesDisplay = serverPaged ? srvTotalStatuses : statuses.length;
+  const totalDeletedDisplay = serverPaged
+    ? srvTotalDeleted
+    : statuses.filter((s) => s.deleted_early).length;
 
   return (
     <div className="flex-1 flex min-w-0 h-full bg-[#f4f7f5] dark:bg-[#0b1110]">
-      {/* Columna izquierda: contactos con estados */}
+      {/* Columna izquierda: contactos con estados (más reciente primero + infinite scroll) */}
       <section
         aria-label="Contactos con estados"
         className={`${
@@ -179,12 +473,12 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
               Estados
             </h1>
             <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] shrink-0">
-              {contactGroups.length} contactos
+              {contactsTotalCount} contactos
             </span>
           </div>
           <p className="mt-0.5 text-[12px] text-[#5c716a] dark:text-[#849b93] font-mono tabular-nums">
-            {statuses.length} capturas
-            {totalDeletedEarly > 0 ? ` · ${totalDeletedEarly} eliminados` : ''}
+            {totalStatusesDisplay} capturas
+            {totalDeletedDisplay > 0 ? ` · ${totalDeletedDisplay} eliminados` : ''}
           </p>
 
           <div className="relative mt-3.5">
@@ -215,11 +509,8 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
           >
             {(
               [
-                ['all', `Todos (${contactGroups.length})`],
-                [
-                  'deleted',
-                  `Con eliminados (${contactGroups.filter((g) => g.deletedCount > 0).length})`,
-                ],
+                ['all', 'Todos'],
+                ['deleted', 'Con eliminados'],
               ] as Array<[ContactFilter, string]>
             ).map(([id, label]) => (
               <button
@@ -240,8 +531,16 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4">
-          {filteredContacts.length === 0 ? (
+        <div
+          ref={setContactsRoot}
+          className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4"
+        >
+          {loadingContacts && contactsList.length === 0 ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]">
+              <Loader2 className="w-5 h-5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+              <span>Cargando contactos recientes...</span>
+            </div>
+          ) : contactsList.length === 0 ? (
             <div className="px-6 py-14 text-center">
               <p className="text-sm font-medium text-[#283c36] dark:text-[#c7dad3]">
                 Sin contactos para mostrar
@@ -251,74 +550,97 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
-              {filteredContacts.map((group) => {
-                const selected = group.key === selectedContactKey;
-                return (
-                  <li key={group.key}>
+            <>
+              <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
+                {contactsList.map((group) => {
+                  const selected = group.key === selectedContactKey;
+                  return (
+                    <li key={group.key}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedContactKey(group.key);
+                          setItemFilter('all');
+                          setActiveIndex(null);
+                          setMobileDetailOpen(true);
+                        }}
+                        className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#eaf3ef] dark:bg-[#162823]'
+                            : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
+                        }`}
+                      >
+                        <Avatar
+                          name={group.name}
+                          src={group.avatar_url}
+                          size="md"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`text-sm font-semibold truncate ${
+                                selected
+                                  ? 'text-[#084737] dark:text-[#eaf7f2]'
+                                  : 'text-[#10201b] dark:text-[#eaf2ef]'
+                              }`}
+                            >
+                              {group.name}
+                            </span>
+                            <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
+                              {formatShortDate(group.lastPostedAt)}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[12.5px] truncate text-[#52665f] dark:text-[#91a8a0]">
+                            {group.latestText}
+                          </p>
+                          <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
+                            <span>
+                              {group.totalCount}{' '}
+                              {group.totalCount === 1 ? 'estado' : 'estados'}
+                            </span>
+                            {group.deletedCount > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
+                                  <Trash2 className="w-3 h-3" />
+                                  {group.deletedCount} elim.
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {contactsHasMore && (
+                <div
+                  ref={contactsSentinelRef}
+                  className="py-4 flex items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]"
+                >
+                  {loadingMoreContacts ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                      <span>Cargando más contactos...</span>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        setSelectedContactKey(group.key);
-                        setItemFilter('all');
-                        setActiveIndex(null);
-                        setMobileDetailOpen(true);
-                      }}
-                      className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
-                        selected
-                          ? 'bg-[#eaf3ef] dark:bg-[#162823]'
-                          : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
-                      }`}
+                      onClick={loadMoreContacts}
+                      className="text-[#0d7a5f] dark:text-[#44cfab] hover:underline cursor-pointer"
                     >
-                      <Avatar
-                        name={group.name}
-                        src={group.avatar_url}
-                        size="md"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span
-                            className={`text-sm font-semibold truncate ${
-                              selected
-                                ? 'text-[#084737] dark:text-[#eaf7f2]'
-                                : 'text-[#10201b] dark:text-[#eaf2ef]'
-                            }`}
-                          >
-                            {group.name}
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
-                            {formatShortDate(group.lastPostedAt)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[12.5px] truncate text-[#52665f] dark:text-[#91a8a0]">
-                          {group.latestText}
-                        </p>
-                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
-                          <span>
-                            {group.items.length}{' '}
-                            {group.items.length === 1 ? 'estado' : 'estados'}
-                          </span>
-                          {group.deletedCount > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
-                                <Trash2 className="w-3 h-3" />
-                                {group.deletedCount} elim.
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                      Cargar más contactos
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>
 
-      {/* Panel derecho: historial cronológico de estados del contacto */}
+      {/* Panel derecho: historial cronológico descendente (más reciente primero + infinite scroll) */}
       <section
         aria-label="Historial de estados del contacto"
         className={`${
@@ -334,7 +656,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
               Selecciona un contacto
             </h2>
             <p className="mt-1.5 text-sm text-[#4a5d56] dark:text-[#8ca39b] max-w-sm">
-              Visualiza el historial completo de estados capturados para cada contacto por separado.
+              Visualiza los estados más recientes primero y desliza para cargar los anteriores.
             </p>
           </div>
         ) : (
@@ -359,10 +681,10 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
                     {selectedGroup.name}
                   </h2>
                   <p className="text-[12px] text-[#5c716a] dark:text-[#849b93] font-mono tabular-nums truncate">
-                    {getDisplayPhone(selectedGroup.jid)} · {selectedGroup.items.length}{' '}
-                    {selectedGroup.items.length === 1 ? 'estado' : 'estados'}
+                    {getDisplayPhone(selectedGroup.jid)} · {selectedGroup.totalCount}{' '}
+                    {selectedGroup.totalCount === 1 ? 'estado' : 'estados'}
                     {selectedGroup.deletedCount > 0
-                      ? ` · ${selectedGroup.deletedCount} eliminados antes de expirar`
+                      ? ` · ${selectedGroup.deletedCount} eliminados`
                       : ''}
                   </p>
                 </div>
@@ -402,8 +724,16 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
               </div>
             </header>
 
-            <div className="flex-1 overflow-y-auto slim-scroll px-5 sm:px-7 py-6 pb-24 md:pb-8">
-              {visibleItems.length === 0 ? (
+            <div
+              ref={setItemsRoot}
+              className="flex-1 overflow-y-auto slim-scroll px-5 sm:px-7 py-6 pb-24 md:pb-8"
+            >
+              {loadingItems && visibleItems.length === 0 ? (
+                <div className="py-20 flex flex-col items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                  <span>Cargando estados recientes...</span>
+                </div>
+              ) : visibleItems.length === 0 ? (
                 <div className="py-16 text-center">
                   <p className="text-sm font-medium">
                     No hay estados en este filtro
@@ -414,91 +744,115 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5 max-w-5xl">
-                  {visibleItems.map((status, idx) => (
-                    <article
-                      key={status.id}
-                      className="group rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveIndex(idx);
-                          setShowJson(false);
-                        }}
-                        className="relative aspect-[4/3] w-full overflow-hidden text-left cursor-pointer"
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5 max-w-5xl">
+                    {visibleItems.map((status, idx) => (
+                      <article
+                        key={status.id}
+                        className="group rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
                       >
-                        {status.kind === 'image' && status.media_url ? (
-                          <>
-                            <img
-                              src={status.media_url}
-                              alt={status.text || status.contact_name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                            />
-                            {status.text && (
-                              <>
-                                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                                <p className="absolute bottom-3 left-3.5 right-3.5 text-sm text-white leading-snug line-clamp-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveIndex(idx);
+                            setShowJson(false);
+                          }}
+                          className="relative aspect-[4/3] w-full overflow-hidden text-left cursor-pointer"
+                        >
+                          {status.kind === 'image' && status.media_url ? (
+                            <>
+                              <img
+                                src={status.media_url}
+                                alt={status.text || status.contact_name}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                              />
+                              {status.text && (
+                                <>
+                                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                                  <p className="absolute bottom-3 left-3.5 right-3.5 text-sm text-white leading-snug line-clamp-2">
+                                    {status.text}
+                                  </p>
+                                </>
+                              )}
+                            </>
+                          ) : status.kind === 'image' && !status.media_url ? (
+                            <div className="w-full h-full bg-[#e9efec] dark:bg-[#16211e] p-5 flex flex-col items-center justify-center text-center text-[#4f645c] dark:text-[#8ba29a]">
+                              <span className="text-xs font-mono truncate max-w-full">
+                                {status.storage_path.split(/[\\/]/).pop()}
+                              </span>
+                              {status.text && (
+                                <p className="mt-2 text-xs text-[#263a33] dark:text-[#d5e5df] line-clamp-3">
                                   {status.text}
                                 </p>
-                              </>
-                            )}
-                          </>
-                        ) : status.kind === 'image' && !status.media_url ? (
-                          <div className="w-full h-full bg-[#e9efec] dark:bg-[#16211e] p-5 flex flex-col items-center justify-center text-center text-[#4f645c] dark:text-[#8ba29a]">
-                            <span className="text-xs font-mono truncate max-w-full">
-                              {status.storage_path.split(/[\\/]/).pop()}
-                            </span>
-                            {status.text && (
-                              <p className="mt-2 text-xs text-[#263a33] dark:text-[#d5e5df] line-clamp-3">
-                                {status.text}
+                              )}
+                            </div>
+                          ) : (
+                            <div
+                              style={{
+                                backgroundColor: status.background_hex ?? '#0D5C48',
+                              }}
+                              className="w-full h-full p-6 flex items-center justify-center text-center"
+                            >
+                              <p className="font-display text-lg font-medium text-white leading-snug line-clamp-4">
+                                {status.text || 'Estado sin texto'}
                               </p>
+                            </div>
+                          )}
+                        </button>
+
+                        <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs font-mono tabular-nums text-[#20332d] dark:text-[#d6e6e0]">
+                              {formatDateTime(status.posted_at)}
+                            </span>
+                            <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93] shrink-0">
+                              {status.kind === 'image' ? 'Multimedia' : 'Texto'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#52665f] dark:text-[#89a098]">
+                            <span className="inline-flex items-center gap-1">
+                              <Eye className="w-3 h-3" />
+                              {status.view_count} vistas
+                            </span>
+                            {status.deleted_early && (
+                              <span className="inline-flex items-center gap-1 font-sans font-medium text-rose-700 dark:text-rose-400">
+                                <Trash2 className="w-3 h-3 shrink-0" />
+                                Eliminado{' '}
+                                {status.deleted_at
+                                  ? formatTime(status.deleted_at)
+                                  : ''}
+                              </span>
                             )}
                           </div>
-                        ) : (
-                          <div
-                            style={{
-                              backgroundColor: status.background_hex ?? '#0D5C48',
-                            }}
-                            className="w-full h-full p-6 flex items-center justify-center text-center"
-                          >
-                            <p className="font-display text-lg font-medium text-white leading-snug line-clamp-4">
-                              {status.text || 'Estado sin texto'}
-                            </p>
-                          </div>
-                        )}
-                      </button>
-
-                      <div className="p-4 flex-1 flex flex-col justify-between gap-2">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-mono tabular-nums text-[#20332d] dark:text-[#d6e6e0]">
-                            {formatDateTime(status.posted_at)}
-                          </span>
-                          <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93] shrink-0">
-                            {status.kind === 'image' ? 'Multimedia' : 'Texto'}
-                          </span>
                         </div>
+                      </article>
+                    ))}
+                  </div>
 
-                        <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#52665f] dark:text-[#89a098]">
-                          <span className="inline-flex items-center gap-1">
-                            <Eye className="w-3 h-3" />
-                            {status.view_count} vistas
-                          </span>
-                          {status.deleted_early && (
-                            <span className="inline-flex items-center gap-1 font-sans font-medium text-rose-700 dark:text-rose-400">
-                              <Trash2 className="w-3 h-3 shrink-0" />
-                              Eliminado{' '}
-                              {status.deleted_at
-                                ? formatTime(status.deleted_at)
-                                : ''}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  ))}
-                </div>
+                  {itemsHasMore && (
+                    <div
+                      ref={itemsSentinelRef}
+                      className="max-w-5xl py-6 flex items-center justify-center gap-2 text-xs text-[#5c716a] dark:text-[#849b93]"
+                    >
+                      {loadingMoreItems ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin text-[#0d7a5f] dark:text-[#44cfab]" />
+                          <span>Cargando estados anteriores...</span>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={loadMoreItems}
+                          className="px-4 py-1.5 rounded-lg border border-[#d6e0da] dark:border-[#24342f] bg-white dark:bg-[#111917] text-[#0d7a5f] dark:text-[#44cfab] cursor-pointer"
+                        >
+                          Cargar más estados ({itemsTotal - visibleItems.length} restantes)
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           </>

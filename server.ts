@@ -14,6 +14,13 @@ import {
 import {
   getPublicDataStatus,
   inspectConfiguredDataDir,
+  queryWaAuditPage,
+  queryWaChatMessagesPage,
+  queryWaChatsPage,
+  queryWaProfileEventsPage,
+  queryWaProfilesPage,
+  queryWaStatusContactsPage,
+  queryWaStatusesPage,
   readWaAppArchiveFromEnv,
   resolveMediaFileSafe,
 } from './server/waReader.ts';
@@ -95,7 +102,7 @@ async function startServer(): Promise<void> {
     res.json(inspectConfiguredDataDir());
   });
 
-  // Lee data/historial.db en modo solo lectura (protegida)
+  // Lee data/historial.db completo en modo solo lectura (protegida, compatibilidad)
   app.get('/api/archive', requireAuth, (_req, res) => {
     const result = readWaAppArchiveFromEnv();
     if (!result.ok) {
@@ -103,6 +110,116 @@ async function startServer(): Promise<void> {
       return;
     }
     res.json(result.archive);
+  });
+
+  // --- Endpoints paginados (más reciente primero · infinite scroll) ---
+  app.get('/api/chats', requireAuth, (req, res) => {
+    const result = queryWaChatsPage({
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/chats/:chatId/messages', requireAuth, (req, res) => {
+    const chatId = String(req.params.chatId ?? '');
+    if (!chatId) {
+      res.status(400).json({ error: 'chatId requerido.' });
+      return;
+    }
+    const result = queryWaChatMessagesPage({
+      chatId,
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/audit', requireAuth, (req, res) => {
+    const result = queryWaAuditPage({
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      type: typeof req.query.type === 'string' ? req.query.type : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/status-contacts', requireAuth, (req, res) => {
+    const result = queryWaStatusContactsPage({
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/statuses', requireAuth, (req, res) => {
+    const result = queryWaStatusesPage({
+      contactKey: typeof req.query.contactKey === 'string' ? req.query.contactKey : undefined,
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/profiles', requireAuth, (req, res) => {
+    const result = queryWaProfilesPage({
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+      q: typeof req.query.q === 'string' ? req.query.q : '',
+      filter: typeof req.query.filter === 'string' ? req.query.filter : 'all',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/profiles/events', requireAuth, (req, res) => {
+    const profileKey = typeof req.query.key === 'string' ? req.query.key : '';
+    if (!profileKey) {
+      res.status(400).json({ error: 'key requerido.' });
+      return;
+    }
+    const result = queryWaProfileEventsPage({
+      profileKey,
+      jid: typeof req.query.jid === 'string' ? req.query.jid : undefined,
+      limit: Number(req.query.limit),
+      offset: Number(req.query.offset),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
   });
 
   // Sirve archivos multimedia estrictamente dentro de DATA_DIR/media/ (firma temporal o Bearer)

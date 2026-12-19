@@ -110,6 +110,10 @@ export interface ArchiveChat {
   archived?: boolean;
   participants: ArchiveParticipant[];
   messages: ArchiveMessage[];
+  message_count?: number;
+  edited_count?: number;
+  deleted_count?: number;
+  last_message?: ArchiveMessage | null;
 }
 
 export interface ArchivedStatus {

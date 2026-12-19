@@ -765,3 +765,1076 @@ export function readWaAppArchiveFromEnv(): {
     db.close();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Consultas paginadas (más reciente primero) para infinite scroll real
+// ---------------------------------------------------------------------------
+
+function clampLimit(raw: number | undefined, fallback: number, max = 100): number {
+  if (!Number.isFinite(raw) || !raw || raw <= 0) return fallback;
+  return Math.min(Math.floor(raw), max);
+}
+
+function clampOffset(raw: number | undefined): number {
+  if (!Number.isFinite(raw) || !raw || raw < 0) return 0;
+  return Math.floor(raw);
+}
+
+function openConfiguredReadOnlyDb():
+  | { ok: true; db: DatabaseSync; displayDir: string }
+  | { ok: false; status: number; error: string } {
+  const dataDir = resolveConfiguredDataDir();
+  const dbPath = path.join(dataDir, 'historial.db');
+  const displayDir = (process.env.DATA_DIR ?? '').trim() || './data';
+
+  if (!fs.existsSync(dbPath)) {
+    return {
+      ok: false,
+      status: 404,
+      error: `No se encontró historial.db dentro de DATA_DIR ("${displayDir}").`,
+    };
+  }
+  try {
+    return { ok: true, db: openReadOnlyDb(dbPath), displayDir };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 500,
+      error: `No se pudo abrir historial.db: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+function buildAvatarMap(db: DatabaseSync): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!tableExists(db, 'contactos_monitoreados')) return map;
+  const rows = db
+    .prepare(
+      `SELECT contacto_key, jid, telefono, ultima_ruta_foto FROM contactos_monitoreados WHERE ultima_ruta_foto IS NOT NULL AND ultima_ruta_foto != ''`
+    )
+    .all() as Array<Record<string, unknown>>;
+  for (const r of rows) {
+    const url = buildSignedUrlFromDbPath(String(r.ultima_ruta_foto ?? ''));
+    if (!url) continue;
+    const key = String(r.contacto_key ?? '').trim();
+    const jid = String(r.jid ?? '').trim();
+    const digits = String(r.telefono ?? '').replace(/\D/g, '');
+    if (key) map.set(key, url);
+    if (jid) {
+      map.set(jid, url);
+      const bare = jid.split('@')[0].split(':')[0];
+      if (bare) map.set(bare, url);
+    }
+    if (digits) map.set(digits, url);
+  }
+  return map;
+}
+
+function lookupAvatar(
+  map: Map<string, string>,
+  jid: string,
+  phone?: string
+): string | undefined {
+  if (jid && map.has(jid)) return map.get(jid);
+  const bare = jid ? jid.split('@')[0].split(':')[0] : '';
+  if (bare && map.has(bare)) return map.get(bare);
+  const digits = (phone ?? '').replace(/\D/g, '');
+  if (digits && map.has(digits)) return map.get(digits);
+  return undefined;
+}
+
+function buildMessageFromRow(
+  r: Record<string, unknown>,
+  displayDir: string,
+  editHistory: Array<{
+    version_num: number;
+    texto_anterior: string;
+    texto_nuevo: string;
+    timestamp: string;
+  }>
+): Record<string, unknown> {
+  const id = String(r.id ?? '');
+  const chatId = String(r.chat_id ?? 'sin_chat');
+  const fromMe = detectWaAppFromMe(r);
+  const senderJid = String(r.remitente ?? chatId);
+  const senderPhone = String(r.telefono ?? '');
+  const rawSenderName =
+    String(r.nombre_contacto ?? '').trim() || senderPhone || senderJid;
+  const senderName = fromMe ? stripSelfSuffix(rawSenderName) || 'Tú' : rawSenderName;
+
+  const isViewOnce =
+    Number(r.es_view_once ?? 0) > 0 ||
+    String(r.tipo ?? '').toLowerCase() === 'view_once';
+  const rawPath = String(r.ruta_archivo ?? '').trim();
+  const kind = mapWaAppTipo(r.tipo, rawPath, isViewOnce);
+  const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+  const filename = rawPath ? path.posix.basename(rawPath.replace(/\\/g, '/')) : '';
+
+  const timestamp = toIso(r.timestamp ?? r.fecha_local);
+  const contenido = String(r.contenido ?? '');
+  const contenidoOriginal = String(r.contenido_original ?? '');
+  const editCount = Number(r.editado ?? 0);
+  const isDeleted = Number(r.eliminado ?? 0) > 0;
+  const isEdited = editCount > 0 || editHistory.length > 0;
+
+  const versions: Array<Record<string, unknown>> = [];
+  if (editHistory.length > 0) {
+    versions.push({
+      version: 1,
+      text: editHistory[0].texto_anterior || contenidoOriginal,
+      recorded_at: timestamp,
+      source_event: 'initial',
+    });
+    editHistory.forEach((eh, idx) => {
+      versions.push({
+        version: idx + 2,
+        text: eh.texto_nuevo,
+        recorded_at: eh.timestamp,
+        source_event: 'protocol_edit',
+      });
+    });
+  } else if (isEdited && contenidoOriginal && contenidoOriginal !== contenido) {
+    versions.push(
+      {
+        version: 1,
+        text: contenidoOriginal,
+        recorded_at: timestamp,
+        source_event: 'initial',
+      },
+      {
+        version: 2,
+        text: contenido,
+        recorded_at: timestamp,
+        source_event: 'protocol_edit',
+      }
+    );
+  }
+
+  return {
+    id,
+    chat_id: chatId,
+    sender_jid: senderJid,
+    sender_name: senderName,
+    phone: senderPhone || undefined,
+    fecha_local: String(r.fecha_local ?? '') || undefined,
+    from_me: fromMe,
+    timestamp,
+    kind,
+    text: isDeleted ? '' : contenido,
+    is_view_once: isViewOnce,
+    edit_count: editCount,
+    media: rawPath
+      ? {
+          url: mediaUrl,
+          filename: filename || 'archivo',
+          mime_type: guessMime(filename, kind),
+          size_bytes: 0,
+          caption: contenido || undefined,
+          storage_path: rawPath,
+        }
+      : undefined,
+    receipts: {
+      state: 'read',
+      sent_at: timestamp,
+      delivered_at: timestamp,
+      read_at: timestamp,
+    },
+    is_edited: isEdited,
+    versions: versions.length > 1 ? versions : undefined,
+    is_deleted: isDeleted,
+    revocation: isDeleted
+      ? {
+          revoked_at: timestamp,
+          revoked_by_jid: senderJid,
+          revoked_by_name: fromMe ? 'Tú' : senderName,
+          scope: 'everyone',
+          preserved_text: contenidoOriginal || contenido || undefined,
+        }
+      : undefined,
+    storage_source: `${displayDir}/historial.db → mensajes`,
+  };
+}
+
+function loadEditsForMessageIds(
+  db: DatabaseSync,
+  ids: string[]
+): Map<
+  string,
+  Array<{
+    version_num: number;
+    texto_anterior: string;
+    texto_nuevo: string;
+    timestamp: string;
+  }>
+> {
+  const map = new Map<
+    string,
+    Array<{
+      version_num: number;
+      texto_anterior: string;
+      texto_nuevo: string;
+      timestamp: string;
+    }>
+  >();
+  if (ids.length === 0 || !tableExists(db, 'mensaje_ediciones')) return map;
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT * FROM mensaje_ediciones WHERE mensaje_id IN (${placeholders}) ORDER BY mensaje_id, version_num ASC`
+    )
+    .all(...ids) as Array<Record<string, unknown>>;
+  for (const r of rows) {
+    const mid = String(r.mensaje_id ?? '');
+    const list = map.get(mid) ?? [];
+    list.push({
+      version_num: Number(r.version_num ?? list.length + 1),
+      texto_anterior: String(r.texto_anterior ?? ''),
+      texto_nuevo: String(r.texto_nuevo ?? ''),
+      timestamp: toIso(r.timestamp_edicion ?? r.fecha_local_edicion),
+    });
+    map.set(mid, list);
+  }
+  return map;
+}
+
+export function queryWaChatsPage(opts: {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  filter?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db, displayDir } = opened;
+  const limit = clampLimit(opts.limit, 25, 80);
+  const offset = clampOffset(opts.offset);
+  const q = (opts.q ?? '').trim().toLowerCase();
+  const filter = (opts.filter ?? 'all').trim().toLowerCase();
+
+  try {
+    if (!tableExists(db, 'mensajes')) {
+      return {
+        ok: false as const,
+        status: 422,
+        error: 'historial.db no contiene la tabla "mensajes".',
+      };
+    }
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (q) {
+      const like = `%${q}%`;
+      whereParts.push(
+        `(LOWER(COALESCE(chat_id,'')) LIKE ? OR LOWER(COALESCE(nombre_chat,'')) LIKE ? OR LOWER(COALESCE(nombre_contacto,'')) LIKE ? OR LOWER(COALESCE(contenido,'')) LIKE ? OR LOWER(COALESCE(contenido_original,'')) LIKE ?)`
+      );
+      params.push(like, like, like, like, like);
+    }
+
+    const havingParts: string[] = [];
+    if (filter === 'edited') {
+      havingParts.push(`SUM(CASE WHEN COALESCE(editado, 0) > 0 THEN 1 ELSE 0 END) > 0`);
+    } else if (filter === 'deleted') {
+      havingParts.push(`SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) > 0`);
+    } else if (filter === 'groups') {
+      havingParts.push(
+        `(MAX(CASE WHEN COALESCE(es_grupo, 0) > 0 THEN 1 ELSE 0 END) = 1 OR chat_id LIKE '%@g.us')`
+      );
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const havingSql =
+      havingParts.length > 0 ? `HAVING ${havingParts.join(' AND ')}` : '';
+
+    const countSql = `
+      SELECT COUNT(*) AS total FROM (
+        SELECT chat_id
+        FROM mensajes
+        ${whereSql}
+        GROUP BY chat_id
+        ${havingSql}
+      ) sub
+    `;
+    const totalRow = db.prepare(countSql).get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const groupedSql = `
+      SELECT
+        chat_id,
+        MAX(timestamp) AS last_ts,
+        COUNT(*) AS msg_count,
+        SUM(CASE WHEN COALESCE(editado, 0) > 0 THEN 1 ELSE 0 END) AS edited_count,
+        SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) AS deleted_count,
+        MAX(CASE WHEN COALESCE(es_grupo, 0) > 0 THEN 1 ELSE 0 END) AS is_group_flag
+      FROM mensajes
+      ${whereSql}
+      GROUP BY chat_id
+      ${havingSql}
+      ORDER BY last_ts DESC, chat_id ASC
+      LIMIT ? OFFSET ?
+    `;
+
+    const groupedRows = db
+      .prepare(groupedSql)
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const avatarMap = buildAvatarMap(db);
+    const groupNames = new Map<string, string>();
+    if (tableExists(db, 'grupos_wa')) {
+      const gRows = db.prepare(`SELECT jid, nombre FROM grupos_wa`).all() as Array<
+        Record<string, unknown>
+      >;
+      for (const gr of gRows) {
+        groupNames.set(String(gr.jid ?? ''), String(gr.nombre ?? ''));
+      }
+    }
+
+    const latestStmt = db.prepare(
+      `SELECT * FROM mensajes WHERE chat_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1`
+    );
+    const peerStmt = db.prepare(
+      `SELECT nombre_chat, nombre_contacto, telefono FROM mensajes WHERE chat_id = ? ORDER BY timestamp DESC LIMIT 20`
+    );
+
+    const chats = groupedRows.map((g) => {
+      const chatId = String(g.chat_id ?? 'sin_chat');
+      const isGroup = Number(g.is_group_flag ?? 0) > 0 || chatId.endsWith('@g.us');
+      const lastRow = latestStmt.get(chatId) as Record<string, unknown> | undefined;
+      const sampleRows = peerStmt.all(chatId) as Array<Record<string, unknown>>;
+
+      let inferredName = '';
+      let inferredPhone = '';
+      for (const sr of sampleRows) {
+        const nc = String(sr.nombre_chat ?? '').trim();
+        if (nc && !/^(t[uú]|yo|me)$/i.test(nc) && !inferredName) {
+          inferredName = stripSelfSuffix(nc);
+        }
+        if (!isGroup && !detectWaAppFromMe(sr)) {
+          const contact = String(sr.nombre_contacto ?? '').trim();
+          const ph = String(sr.telefono ?? '').trim();
+          if (contact && !inferredName) inferredName = contact;
+          if (ph && !inferredPhone) inferredPhone = ph;
+        }
+      }
+
+      const bareJid = !isGroup && chatId.includes('@') ? chatId.split('@')[0].split(':')[0] : '';
+      const chatName =
+        groupNames.get(chatId) || inferredName || bareJid || chatId;
+      const contactPhone = !isGroup ? inferredPhone || bareJid || undefined : undefined;
+      const lastMsg = lastRow ? buildMessageFromRow(lastRow, displayDir, []) : null;
+      const lastActivity = toIso(g.last_ts ?? lastRow?.fecha_local);
+      const avatarUrl = lookupAvatar(avatarMap, chatId, contactPhone);
+
+      return {
+        id: chatId,
+        name: chatName,
+        is_group: isGroup,
+        phone: contactPhone,
+        avatar_url: avatarUrl,
+        last_activity: lastActivity,
+        unread_at_snapshot: 0,
+        message_count: Number(g.msg_count ?? 0),
+        edited_count: Number(g.edited_count ?? 0),
+        deleted_count: Number(g.deleted_count ?? 0),
+        last_message: lastMsg,
+        participants: [
+          {
+            jid: chatId,
+            name: chatName,
+            role: isGroup ? 'admin' : 'member',
+            phone: contactPhone,
+            avatar_url: avatarUrl,
+          },
+        ],
+        messages: lastMsg ? [lastMsg] : [],
+      };
+    });
+
+    const totalMsgs = countRows(db, 'mensajes');
+    const totalStatuses = countRows(db, 'estados');
+    const totalProfileEvents = countRows(db, 'fotos_perfil');
+    const auditRow = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM mensajes WHERE COALESCE(editado, 0) > 0 OR COALESCE(eliminado, 0) > 0`
+      )
+      .get() as { c?: number } | undefined;
+
+    return {
+      ok: true as const,
+      chats,
+      total,
+      hasMore: offset + chats.length < total,
+      nextOffset: offset + chats.length,
+      stats: {
+        messages: totalMsgs,
+        statuses: totalStatuses,
+        profileEvents: totalProfileEvents,
+        auditEvents: Number(auditRow?.c ?? 0),
+      },
+      metadata: {
+        export_id: `env_wa_app_paged`,
+        generated_at: new Date().toISOString(),
+        source_label: `DATA_DIR: ${displayDir}/historial.db (paginado · solo lectura)`,
+        owner_jid: 'wa-monitor@local',
+        owner_name: 'WA Monitor Termux (.env)',
+        schema_version: 'terry-wq/wa-app',
+        storage_paths: [
+          {
+            path: `${displayDir}/historial.db`,
+            role: `Lectura paginada en vivo (${totalMsgs} mensajes, ${totalStatuses} estados, ${totalProfileEvents} eventos de perfil).`,
+            format: 'SQLite 3 (mode=ro)',
+            retention: 'Sin bloqueo para bin/wa-worker',
+          },
+          {
+            path: `${displayDir}/media/`,
+            role: 'Servido mediante /api/media con firmas temporales y validación de ruta.',
+            format: 'Binario local',
+            retention: 'Solo lectura',
+          },
+        ],
+      },
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaChatMessagesPage(opts: {
+  chatId: string;
+  limit?: number;
+  offset?: number;
+  q?: string;
+  filter?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db, displayDir } = opened;
+  const limit = clampLimit(opts.limit, 35, 100);
+  const offset = clampOffset(opts.offset);
+  const q = (opts.q ?? '').trim().toLowerCase();
+  const filter = (opts.filter ?? 'all').trim().toLowerCase();
+
+  try {
+    if (!tableExists(db, 'mensajes')) {
+      return {
+        ok: false as const,
+        status: 422,
+        error: 'historial.db no contiene la tabla "mensajes".',
+      };
+    }
+
+    const whereParts: string[] = ['chat_id = ?'];
+    const params: Array<string | number> = [opts.chatId];
+
+    if (filter === 'changes') {
+      whereParts.push('(COALESCE(editado, 0) > 0 OR COALESCE(eliminado, 0) > 0)');
+    }
+    if (q) {
+      const like = `%${q}%`;
+      whereParts.push(
+        `(LOWER(COALESCE(contenido,'')) LIKE ? OR LOWER(COALESCE(contenido_original,'')) LIKE ? OR LOWER(COALESCE(nombre_contacto,'')) LIKE ?)`
+      );
+      params.push(like, like, like);
+    }
+
+    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM mensajes ${whereSql}`)
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    // Trae siempre los más recientes primero y luego revierte el lote para orden visual de chat (recientes abajo)
+    const rows = db
+      .prepare(
+        `SELECT * FROM mensajes ${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const ids = rows.map((r) => String(r.id ?? '')).filter(Boolean);
+    const editsMap = loadEditsForMessageIds(db, ids);
+
+    const messages = rows
+      .map((r) =>
+        buildMessageFromRow(r, displayDir, editsMap.get(String(r.id ?? '')) ?? [])
+      )
+      .reverse();
+
+    return {
+      ok: true as const,
+      messages,
+      total,
+      hasMore: offset + rows.length < total,
+      nextOffset: offset + rows.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaAuditPage(opts: {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  type?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db, displayDir } = opened;
+  const limit = clampLimit(opts.limit, 30, 100);
+  const offset = clampOffset(opts.offset);
+  const q = (opts.q ?? '').trim().toLowerCase();
+  const type = (opts.type ?? 'all').trim().toLowerCase();
+
+  try {
+    if (!tableExists(db, 'mensajes')) {
+      return { ok: true as const, events: [], total: 0, editedTotal: 0, deletedTotal: 0, hasMore: false, nextOffset: 0 };
+    }
+
+    const summary = db
+      .prepare(
+        `SELECT
+          SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) AS deleted_total,
+          SUM(CASE WHEN COALESCE(eliminado, 0) = 0 AND COALESCE(editado, 0) > 0 THEN 1 ELSE 0 END) AS edited_total
+         FROM mensajes`
+      )
+      .get() as { deleted_total?: number; edited_total?: number } | undefined;
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (type === 'deleted') {
+      whereParts.push('COALESCE(eliminado, 0) > 0');
+    } else if (type === 'edited') {
+      whereParts.push('(COALESCE(eliminado, 0) = 0 AND COALESCE(editado, 0) > 0)');
+    } else {
+      whereParts.push('(COALESCE(eliminado, 0) > 0 OR COALESCE(editado, 0) > 0)');
+    }
+
+    if (q) {
+      const like = `%${q}%`;
+      whereParts.push(
+        `(LOWER(COALESCE(nombre_chat,'')) LIKE ? OR LOWER(COALESCE(nombre_contacto,'')) LIKE ? OR LOWER(COALESCE(contenido,'')) LIKE ? OR LOWER(COALESCE(contenido_original,'')) LIKE ? OR LOWER(COALESCE(id,'')) LIKE ?)`
+      );
+      params.push(like, like, like, like, like);
+    }
+
+    const whereSql = `WHERE ${whereParts.join(' AND ')}`;
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM mensajes ${whereSql}`)
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM mensajes ${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const ids = rows.map((r) => String(r.id ?? '')).filter(Boolean);
+    const editsMap = loadEditsForMessageIds(db, ids);
+
+    const events = rows.map((r) => {
+      const msg = buildMessageFromRow(
+        r,
+        displayDir,
+        editsMap.get(String(r.id ?? '')) ?? []
+      ) as Record<string, unknown>;
+      const isDeleted = Boolean(msg.is_deleted);
+      const versions = Array.isArray(msg.versions)
+        ? (msg.versions as Array<{ text: string; recorded_at: string }>)
+        : [];
+      const firstVer = versions[0];
+      const lastVer = versions[versions.length - 1];
+      const rev = msg.revocation as { revoked_at?: string; preserved_text?: string } | undefined;
+      const chatId = String(msg.chat_id ?? '');
+      const rawChat = stripSelfSuffix(String(r.nombre_chat ?? '').trim());
+      const chatName =
+        rawChat && !/^(t[uú]|yo|me)$/i.test(rawChat)
+          ? rawChat
+          : String(msg.sender_name ?? chatId);
+
+      return {
+        id: `${String(msg.id)}_${isDeleted ? 'del' : 'edit'}`,
+        type: isDeleted ? 'deleted' : 'edited',
+        timestamp: isDeleted
+          ? rev?.revoked_at ?? String(msg.timestamp)
+          : lastVer?.recorded_at ?? String(msg.timestamp),
+        original_timestamp: firstVer?.recorded_at ?? String(msg.timestamp),
+        chat_id: chatId,
+        chat_name: chatName,
+        is_group: Number(r.es_grupo ?? 0) > 0 || chatId.endsWith('@g.us'),
+        message_id: String(msg.id),
+        sender_name: String(msg.sender_name ?? ''),
+        sender_jid: String(msg.sender_jid ?? ''),
+        from_me: Boolean(msg.from_me),
+        original_text: isDeleted
+          ? rev?.preserved_text ?? String(r.contenido_original ?? r.contenido ?? '')
+          : firstVer?.text ?? String(r.contenido_original ?? msg.text ?? ''),
+        current_text: isDeleted ? '' : String(msg.text ?? ''),
+        version_count: isDeleted ? 1 : Math.max(versions.length, 2),
+        message: msg,
+      };
+    });
+
+    return {
+      ok: true as const,
+      events,
+      total,
+      editedTotal: Number(summary?.edited_total ?? 0),
+      deletedTotal: Number(summary?.deleted_total ?? 0),
+      hasMore: offset + events.length < total,
+      nextOffset: offset + events.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaStatusContactsPage(opts: {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  filter?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const limit = clampLimit(opts.limit, 25, 80);
+  const offset = clampOffset(opts.offset);
+  const q = (opts.q ?? '').trim().toLowerCase();
+  const filter = (opts.filter ?? 'all').trim().toLowerCase();
+
+  try {
+    if (!tableExists(db, 'estados')) {
+      return {
+        ok: true as const,
+        contacts: [],
+        total: 0,
+        totalStatuses: 0,
+        totalDeleted: 0,
+        hasMore: false,
+        nextOffset: 0,
+      };
+    }
+
+    const summary = db
+      .prepare(
+        `SELECT COUNT(*) AS total_statuses, SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) AS total_deleted FROM estados`
+      )
+      .get() as { total_statuses?: number; total_deleted?: number } | undefined;
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (q) {
+      const like = `%${q}%`;
+      whereParts.push(
+        `(LOWER(COALESCE(nombre_contacto,'')) LIKE ? OR LOWER(COALESCE(remitente_jid,'')) LIKE ? OR LOWER(COALESCE(telefono,'')) LIKE ? OR LOWER(COALESCE(contenido,'')) LIKE ?)`
+      );
+      params.push(like, like, like, like);
+    }
+
+    const havingSql =
+      filter === 'deleted'
+        ? 'HAVING SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) > 0'
+        : '';
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const keyExpr = `COALESCE(NULLIF(TRIM(remitente_jid), ''), COALESCE(NULLIF(TRIM(nombre_contacto), ''), 'desconocido'))`;
+
+    const totalRow = db
+      .prepare(
+        `SELECT COUNT(*) AS total FROM (SELECT ${keyExpr} AS ckey FROM estados ${whereSql} GROUP BY ckey ${havingSql}) sub`
+      )
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const rows = db
+      .prepare(
+        `SELECT
+          ${keyExpr} AS ckey,
+          MAX(remitente_jid) AS remitente_jid,
+          MAX(nombre_contacto) AS nombre_contacto,
+          MAX(telefono) AS telefono,
+          COUNT(*) AS total_count,
+          SUM(CASE WHEN COALESCE(eliminado, 0) > 0 THEN 1 ELSE 0 END) AS deleted_count,
+          MAX(timestamp) AS last_ts
+         FROM estados
+         ${whereSql}
+         GROUP BY ckey
+         ${havingSql}
+         ORDER BY last_ts DESC, ckey ASC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const avatarMap = buildAvatarMap(db);
+    const latestStmt = db.prepare(
+      `SELECT contenido, tipo, ruta_archivo FROM estados WHERE ${keyExpr} = ? ORDER BY timestamp DESC, id DESC LIMIT 1`
+    );
+
+    const contacts = rows.map((r) => {
+      const key = String(r.ckey ?? '');
+      const jid = String(r.remitente_jid ?? key);
+      const phone = String(r.telefono ?? '');
+      const name = String(r.nombre_contacto ?? '').trim() || phone || jid;
+      const latest = latestStmt.get(key) as Record<string, unknown> | undefined;
+      const latestContent = String(latest?.contenido ?? '').trim();
+      const latestHasMedia = Boolean(String(latest?.ruta_archivo ?? '').trim());
+
+      return {
+        key,
+        jid,
+        name,
+        avatar_url: lookupAvatar(avatarMap, jid, phone),
+        totalCount: Number(r.total_count ?? 0),
+        deletedCount: Number(r.deleted_count ?? 0),
+        lastPostedAt: toIso(r.last_ts),
+        latestText: latestContent || (latestHasMedia ? 'Imagen / video' : 'Estado'),
+      };
+    });
+
+    return {
+      ok: true as const,
+      contacts,
+      total,
+      totalStatuses: Number(summary?.total_statuses ?? 0),
+      totalDeleted: Number(summary?.total_deleted ?? 0),
+      hasMore: offset + contacts.length < total,
+      nextOffset: offset + contacts.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaStatusesPage(opts: {
+  contactKey?: string;
+  limit?: number;
+  offset?: number;
+  filter?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db, displayDir } = opened;
+  const limit = clampLimit(opts.limit, 18, 60);
+  const offset = clampOffset(opts.offset);
+  const filter = (opts.filter ?? 'all').trim().toLowerCase();
+  const keyExpr = `COALESCE(NULLIF(TRIM(remitente_jid), ''), COALESCE(NULLIF(TRIM(nombre_contacto), ''), 'desconocido'))`;
+
+  try {
+    if (!tableExists(db, 'estados')) {
+      return { ok: true as const, statuses: [], total: 0, hasMore: false, nextOffset: 0 };
+    }
+
+    const whereParts: string[] = [];
+    const params: Array<string | number> = [];
+
+    if (opts.contactKey) {
+      whereParts.push(`${keyExpr} = ?`);
+      params.push(opts.contactKey);
+    }
+    if (filter === 'image') {
+      whereParts.push(
+        `(COALESCE(ruta_archivo, '') != '' OR LOWER(COALESCE(tipo,'')) IN ('imagen','video','image'))`
+      );
+    } else if (filter === 'text') {
+      whereParts.push(
+        `(COALESCE(ruta_archivo, '') = '' AND LOWER(COALESCE(tipo,'')) NOT IN ('imagen','video','image'))`
+      );
+    } else if (filter === 'deleted') {
+      whereParts.push(`COALESCE(eliminado, 0) > 0`);
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM estados ${whereSql}`)
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM estados ${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const avatarMap = buildAvatarMap(db);
+    const statuses = rows.map((r) => {
+      const rawPath = String(r.ruta_archivo ?? '').trim();
+      const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+      const postedAt = toIso(r.timestamp ?? r.fecha_local);
+      const expiresAt = new Date(
+        new Date(postedAt).getTime() + 24 * 3600 * 1000
+      ).toISOString();
+      const remitenteJid = String(r.remitente_jid ?? '');
+      const phone = String(r.telefono ?? '');
+      const contactName =
+        String(r.nombre_contacto ?? '').trim() || phone || remitenteJid;
+      const deletedEarly = Number(r.eliminado ?? 0) > 0;
+      const isImgOrVid =
+        rawPath !== '' ||
+        ['imagen', 'video', 'image'].includes(String(r.tipo ?? '').toLowerCase());
+
+      return {
+        id: String(r.id ?? ''),
+        contact_jid: remitenteJid,
+        contact_name: contactName,
+        avatar_url: lookupAvatar(avatarMap, remitenteJid, phone),
+        kind: isImgOrVid ? 'image' : 'text',
+        media_url: mediaUrl,
+        text: String(r.contenido ?? ''),
+        background_hex: '#0D5C48',
+        posted_at: postedAt,
+        expires_at: expiresAt,
+        captured_at: postedAt,
+        deleted_early: deletedEarly,
+        deleted_at: deletedEarly ? postedAt : undefined,
+        view_count: 0,
+        storage_path: rawPath || `${displayDir}/historial.db → estados`,
+      };
+    });
+
+    return {
+      ok: true as const,
+      statuses,
+      total,
+      hasMore: offset + statuses.length < total,
+      nextOffset: offset + statuses.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaProfilesPage(opts: {
+  limit?: number;
+  offset?: number;
+  q?: string;
+  filter?: string;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const limit = clampLimit(opts.limit, 25, 80);
+  const offset = clampOffset(opts.offset);
+  const q = (opts.q ?? '').trim().toLowerCase();
+  const filter = (opts.filter ?? 'all').trim().toLowerCase();
+
+  try {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        jid: string;
+        nombre: string;
+        telefono: string;
+        origen: string;
+        grupos: string;
+        isGroup: boolean;
+        tieneFoto: boolean;
+        avatar_url?: string;
+        eventCount: number;
+        changesCount: number;
+        deletedCount: number;
+        lastTimestamp: string;
+        lastTsMs: number;
+      }
+    >();
+    const keyByJid = new Map<string, string>();
+
+    if (tableExists(db, 'contactos_monitoreados')) {
+      const cRows = db
+        .prepare(`SELECT * FROM contactos_monitoreados ORDER BY actualizado_en DESC`)
+        .all() as Array<Record<string, unknown>>;
+      for (const r of cRows) {
+        const key = String(r.contacto_key ?? '').trim() || String(r.jid ?? '').trim();
+        if (!key) continue;
+        const jid = String(r.jid ?? '');
+        const tsIso = toIso(r.actualizado_en ?? r.ultima_revision);
+        if (jid) keyByJid.set(jid, key);
+        const rawRuta = String(r.ultima_ruta_foto ?? '');
+        map.set(key, {
+          key,
+          jid,
+          nombre: String(r.nombre ?? '') || String(r.telefono ?? '') || key,
+          telefono: String(r.telefono ?? ''),
+          origen: String(r.origen ?? '') || (Number(r.es_contacto ?? 0) > 0 ? 'Agenda' : 'Chat'),
+          grupos: String(r.grupos ?? ''),
+          isGroup: jid.endsWith('@g.us'),
+          tieneFoto: Number(r.tiene_foto ?? 0) > 0,
+          avatar_url: rawRuta ? buildSignedUrlFromDbPath(rawRuta) : undefined,
+          eventCount: 0,
+          changesCount: 0,
+          deletedCount: 0,
+          lastTimestamp: tsIso,
+          lastTsMs: new Date(tsIso).getTime() || 0,
+        });
+      }
+    }
+
+    let totalEvents = 0;
+    let totalRemoved = 0;
+
+    if (tableExists(db, 'fotos_perfil')) {
+      const statsRows = db
+        .prepare(
+          `SELECT
+            contacto_key,
+            MAX(jid) AS jid,
+            MAX(nombre_contacto) AS nombre_contacto,
+            MAX(telefono) AS telefono,
+            COUNT(*) AS cnt,
+            SUM(CASE WHEN LOWER(COALESCE(evento,'')) = 'cambio' THEN 1 ELSE 0 END) AS changes_cnt,
+            SUM(CASE WHEN LOWER(COALESCE(evento,'')) = 'eliminada' THEN 1 ELSE 0 END) AS deleted_cnt,
+            MAX(timestamp) AS last_ts
+           FROM fotos_perfil
+           GROUP BY COALESCE(NULLIF(TRIM(contacto_key), ''), jid)`
+        )
+        .all() as Array<Record<string, unknown>>;
+
+      for (const r of statsRows) {
+        const cnt = Number(r.cnt ?? 0);
+        const delCnt = Number(r.deleted_cnt ?? 0);
+        totalEvents += cnt;
+        totalRemoved += delCnt;
+
+        const rawKey = String(r.contacto_key ?? '').trim();
+        const jid = String(r.jid ?? '');
+        const targetKey =
+          (rawKey && map.has(rawKey) ? rawKey : undefined) ??
+          (jid ? keyByJid.get(jid) : undefined) ??
+          rawKey ??
+          jid;
+        if (!targetKey) continue;
+
+        const tsIso = toIso(r.last_ts);
+        const tsMs = new Date(tsIso).getTime() || 0;
+        const existing = map.get(targetKey);
+        if (existing) {
+          existing.eventCount += cnt;
+          existing.changesCount += Number(r.changes_cnt ?? 0);
+          existing.deletedCount += delCnt;
+          if (tsMs > existing.lastTsMs) {
+            existing.lastTsMs = tsMs;
+            existing.lastTimestamp = tsIso;
+          }
+        } else {
+          map.set(targetKey, {
+            key: targetKey,
+            jid,
+            nombre: String(r.nombre_contacto ?? '') || String(r.telefono ?? '') || targetKey,
+            telefono: String(r.telefono ?? ''),
+            origen: jid.endsWith('@g.us') ? 'Grupo' : 'Historial',
+            grupos: '',
+            isGroup: jid.endsWith('@g.us'),
+            tieneFoto: delCnt < cnt,
+            eventCount: cnt,
+            changesCount: Number(r.changes_cnt ?? 0),
+            deletedCount: delCnt,
+            lastTimestamp: tsIso,
+            lastTsMs: tsMs,
+          });
+        }
+      }
+    }
+
+    const filtered = Array.from(map.values())
+      .filter((p) => {
+        if (filter === 'changes' && p.changesCount === 0 && p.eventCount < 2) {
+          return false;
+        }
+        if (filter === 'deleted' && p.deletedCount === 0) return false;
+        if (filter === 'groups' && !p.isGroup) return false;
+        if (!q) return true;
+        return (
+          p.nombre.toLowerCase().includes(q) ||
+          p.telefono.toLowerCase().includes(q) ||
+          p.jid.toLowerCase().includes(q) ||
+          p.grupos.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.lastTsMs - a.lastTsMs);
+
+    const slice = filtered.slice(offset, offset + limit).map(({ lastTsMs: _omit, ...rest }) => rest);
+
+    return {
+      ok: true as const,
+      profiles: slice,
+      total: filtered.length,
+      totalEvents,
+      totalRemoved,
+      hasMore: offset + slice.length < filtered.length,
+      nextOffset: offset + slice.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function queryWaProfileEventsPage(opts: {
+  profileKey: string;
+  jid?: string;
+  limit?: number;
+  offset?: number;
+}) {
+  const opened = openConfiguredReadOnlyDb();
+  if (!opened.ok) return opened;
+  const { db } = opened;
+  const limit = clampLimit(opts.limit, 18, 60);
+  const offset = clampOffset(opts.offset);
+
+  try {
+    if (!tableExists(db, 'fotos_perfil')) {
+      return { ok: true as const, events: [], total: 0, hasMore: false, nextOffset: 0 };
+    }
+
+    const key = opts.profileKey.trim();
+    const jid = (opts.jid ?? '').trim();
+    const whereSql = jid
+      ? 'WHERE contacto_key = ? OR jid = ?'
+      : 'WHERE contacto_key = ? OR jid = ?';
+    const params = jid ? [key, jid] : [key, key];
+
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) AS total FROM fotos_perfil ${whereSql}`)
+      .get(...params) as { total?: number } | undefined;
+    const total = Number(totalRow?.total ?? 0);
+
+    const rows = db
+      .prepare(
+        `SELECT * FROM fotos_perfil ${whereSql} ORDER BY timestamp DESC, id_registro DESC LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset) as Array<Record<string, unknown>>;
+
+    const events = rows.map((r) => {
+      const rawPath = String(r.ruta_archivo ?? '').trim();
+      const eventoRaw = String(r.evento ?? 'cambio').toLowerCase();
+      const evento =
+        eventoRaw === 'inicial' || eventoRaw === 'eliminada' ? eventoRaw : 'cambio';
+      return {
+        id_registro: Number(r.id_registro ?? 0),
+        contacto_key: String(r.contacto_key ?? ''),
+        jid: String(r.jid ?? ''),
+        nombre_contacto: String(r.nombre_contacto ?? '') || String(r.telefono ?? ''),
+        telefono: String(r.telefono ?? ''),
+        foto_id: String(r.foto_id ?? ''),
+        evento,
+        ruta_archivo: rawPath || undefined,
+        media_url: rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined,
+        sha256: String(r.sha256 ?? '') || undefined,
+        timestamp: toIso(r.timestamp ?? r.fecha_local),
+        fecha_local: String(r.fecha_local ?? ''),
+      };
+    });
+
+    return {
+      ok: true as const,
+      events,
+      total,
+      hasMore: offset + events.length < total,
+      nextOffset: offset + events.length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
