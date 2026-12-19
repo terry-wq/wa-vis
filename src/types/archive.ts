@@ -121,7 +121,7 @@ export interface ArchivedStatus {
   contact_jid: string;
   contact_name: string;
   avatar_url?: string;
-  kind: 'image' | 'text';
+  kind: 'image' | 'video' | 'text';
   media_url?: string;
   text: string;
   background_hex?: string;

@@ -28,17 +28,92 @@ const ALLOWED_MEDIA_EXTS = new Set([
   '.gif',
   '.bmp',
   '.avif',
+  '.heic',
   '.mp4',
+  '.m4v',
   '.webm',
   '.mov',
+  '.3gp',
+  '.mkv',
+  '.avi',
   '.ogg',
   '.opus',
   '.mp3',
   '.m4a',
   '.wav',
   '.aac',
+  '.flac',
+  '.amr',
   '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.ppt',
+  '.pptx',
+  '.txt',
+  '.csv',
+  '.zip',
+  '.rar',
 ]);
+
+const MEDIA_MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.heic': 'image/heic',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.3gp': 'video/3gpp',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ogg': 'audio/ogg',
+  '.opus': 'audio/ogg; codecs=opus',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.amr': 'audio/amr',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.zip': 'application/zip',
+  '.rar': 'application/vnd.rar',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+const MEDIA_SUBFOLDERS = [
+  '',
+  'videos',
+  'imagenes',
+  'images',
+  'audios',
+  'audio',
+  'estados',
+  'perfiles',
+  'documentos',
+  'documents',
+  'stickers',
+  'view_once',
+  'attachments',
+];
+
+export function getSafeMediaMime(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return MEDIA_MIME_BY_EXT[ext] ?? 'application/octet-stream';
+}
 
 export function resolveConfiguredDataDir(): string {
   const raw = (process.env.DATA_DIR ?? '').trim();
@@ -46,16 +121,11 @@ export function resolveConfiguredDataDir(): string {
   return path.isAbsolute(base) ? path.resolve(base) : path.resolve(process.cwd(), base);
 }
 
-export function resolveMediaFileSafe(relInput: string): string | null {
-  if (!relInput || typeof relInput !== 'string') return null;
-  if (relInput.includes('\0')) return null;
-
-  const dataDir = resolveConfiguredDataDir();
-  const mediaBase = path.resolve(dataDir, 'media');
-  const cleaned = relInput.replace(/\\/g, '/').replace(/^\/+/, '');
+function tryConfinedMediaFile(mediaBase: string, relCandidate: string): { abs: string; rel: string } | null {
+  if (!relCandidate || relCandidate.includes('\0')) return null;
+  const cleaned = relCandidate.replace(/\\/g, '/').replace(/^\/+/, '');
   const resolved = path.resolve(mediaBase, cleaned);
 
-  // Protege contra path traversal exigiendo prefijo exacto con separador
   if (!resolved.startsWith(mediaBase + path.sep)) {
     return null;
   }
@@ -69,33 +139,60 @@ export function resolveMediaFileSafe(relInput: string): string | null {
     return null;
   }
 
-  const stat = fs.statSync(resolved);
-  if (!stat.isFile()) return null;
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return null;
+    const normRel = path.relative(mediaBase, resolved).replace(/\\/g, '/');
+    return { abs: resolved, rel: normRel };
+  } catch {
+    return null;
+  }
+}
 
-  return resolved;
+export function resolveMediaFileSafe(relInput: string): string | null {
+  if (!relInput || typeof relInput !== 'string') return null;
+  if (relInput.includes('\0')) return null;
+
+  const dataDir = resolveConfiguredDataDir();
+  const mediaBase = path.resolve(dataDir, 'media');
+  const direct = tryConfinedMediaFile(mediaBase, relInput);
+  if (direct) return direct.abs;
+
+  // Fallback seguro por nombre base dentro de subcarpetas conocidas de media/
+  const baseName = path.posix.basename(relInput.replace(/\\/g, '/'));
+  if (!baseName || baseName === '.' || baseName === '..') return null;
+
+  for (const sub of MEDIA_SUBFOLDERS) {
+    const cand = sub ? path.posix.join(sub, baseName) : baseName;
+    const found = tryConfinedMediaFile(mediaBase, cand);
+    if (found) return found.abs;
+  }
+
+  return null;
 }
 
 function normalizeRutaToMediaRel(rawPath: string): string | null {
   if (!rawPath) return null;
-  const slashPath = rawPath.replace(/\\/g, '/');
+  const slashPath = rawPath.replace(/\\/g, '/').trim();
 
   // Extrae sufijo relativo bajo data/media/ o media/ (soporta rutas absolutas de Termux)
-  const markers = ['/data/media/', 'data/media/', '/media/'];
+  const markers = ['/data/media/', 'data/media/', '/media/', 'media/'];
+  const lower = slashPath.toLowerCase();
   for (const m of markers) {
-    const idx = slashPath.toLowerCase().lastIndexOf(m);
+    const idx = lower.lastIndexOf(m);
     if (idx !== -1) {
       return slashPath.slice(idx + m.length).replace(/^\/+/, '');
     }
   }
 
-  // Si empieza por estados/ o perfiles/
-  if (/^(estados|perfiles)\//i.test(slashPath)) {
+  // Si empieza por subcarpeta conocida dentro de media/
+  if (/^(estados|perfiles|videos|imagenes|images|audios|audio|documentos|documents|stickers|view_once|attachments)\//i.test(slashPath)) {
     return slashPath;
   }
 
   // Si es solo nombre de archivo o subruta relativa
   if (!slashPath.startsWith('/') && !/^[a-zA-Z]:/.test(slashPath)) {
-    return slashPath;
+    return slashPath.replace(/^\.\//, '');
   }
 
   return path.posix.basename(slashPath);
@@ -104,9 +201,20 @@ function normalizeRutaToMediaRel(rawPath: string): string | null {
 function buildSignedUrlFromDbPath(rawPath: string): string | undefined {
   const rel = normalizeRutaToMediaRel(rawPath);
   if (!rel) return undefined;
-  const resolved = resolveMediaFileSafe(rel);
-  if (!resolved) return undefined;
-  return createSignedMediaUrl(rel);
+
+  const dataDir = resolveConfiguredDataDir();
+  const mediaBase = path.resolve(dataDir, 'media');
+  const direct = tryConfinedMediaFile(mediaBase, rel);
+  if (direct) return createSignedMediaUrl(direct.rel);
+
+  const baseName = path.posix.basename(rel);
+  for (const sub of MEDIA_SUBFOLDERS) {
+    const cand = sub ? path.posix.join(sub, baseName) : baseName;
+    const found = tryConfinedMediaFile(mediaBase, cand);
+    if (found) return createSignedMediaUrl(found.rel);
+  }
+
+  return undefined;
 }
 
 function openReadOnlyDb(dbPath: string): DatabaseSync {
@@ -154,20 +262,45 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+function isVideoPathOrType(rawType: unknown, rawPath: string): boolean {
+  const s = String(rawType ?? '').trim().toLowerCase();
+  const lowerPath = rawPath.toLowerCase();
+  if (s === 'video' || s === 'video_note' || s === 'ptv' || s === 'gif' || s.startsWith('video/')) {
+    return true;
+  }
+  return /\.(mp4|m4v|webm|mov|3gp|mkv|avi)$/.test(lowerPath);
+}
+
 function mapWaAppTipo(rawType: unknown, rawPath: string, isViewOnce: boolean): string {
   if (isViewOnce) return 'view_once';
   const s = String(rawType ?? '').trim().toLowerCase();
   const lowerPath = rawPath.toLowerCase();
   if (s === 'view_once') return 'view_once';
   if (s === 'sticker') return 'sticker';
-  if (s === 'imagen' || s === 'image' || /\.(jpe?g|png|webp|gif)$/.test(lowerPath)) {
+  // Prioriza extensión real del archivo para evitar mostrar videos como imágenes
+  if (isVideoPathOrType(rawType, rawPath)) return 'video';
+  if (
+    s === 'imagen' ||
+    s === 'image' ||
+    s.startsWith('image/') ||
+    /\.(jpe?g|png|webp|gif|bmp|avif|heic)$/.test(lowerPath)
+  ) {
     return 'image';
   }
-  if (s === 'video' || /\.(mp4|webm|mov)$/.test(lowerPath)) return 'video';
-  if (s === 'audio' || s === 'ptt' || /\.(ogg|opus|mp3|m4a|wav)$/.test(lowerPath)) {
+  if (
+    s === 'audio' ||
+    s === 'ptt' ||
+    s === 'nota_de_voz' ||
+    s.startsWith('audio/') ||
+    /\.(ogg|opus|mp3|m4a|wav|aac|flac|amr)$/.test(lowerPath)
+  ) {
     return 'audio';
   }
-  if (s === 'documento' || s === 'document' || /\.(pdf|docx?|xlsx?|zip)$/.test(lowerPath)) {
+  if (
+    s === 'documento' ||
+    s === 'document' ||
+    /\.(pdf|docx?|xlsx?|pptx?|txt|csv|zip|rar)$/.test(lowerPath)
+  ) {
     return 'document';
   }
   if (s === 'ubicacion' || s === 'location') return 'location';
@@ -212,13 +345,8 @@ function stripSelfSuffix(name: string): string {
 }
 
 function guessMime(filename: string, kind: string): string {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.mp4')) return 'video/mp4';
-  if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg; codecs=opus';
-  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  const ext = path.extname(filename).toLowerCase();
+  if (MEDIA_MIME_BY_EXT[ext]) return MEDIA_MIME_BY_EXT[ext];
   if (kind === 'image' || kind === 'sticker') return 'image/jpeg';
   if (kind === 'video') return 'video/mp4';
   if (kind === 'audio') return 'audio/ogg';
@@ -651,10 +779,11 @@ export function readWaAppArchiveFromEnv(): {
           String(r.telefono ?? '').trim() ||
           remitenteJid;
         const deletedEarly = Number(r.eliminado ?? 0) > 0;
-        const isImgOrVid =
-          rawPath !== '' ||
-          String(r.tipo ?? '').toLowerCase() === 'imagen' ||
-          String(r.tipo ?? '').toLowerCase() === 'video';
+        const isVid = isVideoPathOrType(r.tipo, rawPath);
+        const isImg =
+          !isVid &&
+          (rawPath !== '' ||
+            ['imagen', 'image'].includes(String(r.tipo ?? '').toLowerCase()));
 
         const statusBare = remitenteJid.split('@')[0].split(':')[0];
         const statusDigits = String(r.telefono ?? '').replace(/\D/g, '');
@@ -668,7 +797,7 @@ export function readWaAppArchiveFromEnv(): {
           contact_jid: remitenteJid,
           contact_name: contactName,
           avatar_url: statusAvatar,
-          kind: isImgOrVid ? 'image' : 'text',
+          kind: isVid ? 'video' : isImg ? 'image' : 'text',
           media_url: mediaUrl,
           text: String(r.contenido ?? ''),
           background_hex: '#0D5C48',
@@ -1535,11 +1664,15 @@ export function queryWaStatusesPage(opts: {
     }
     if (filter === 'image') {
       whereParts.push(
-        `(COALESCE(ruta_archivo, '') != '' OR LOWER(COALESCE(tipo,'')) IN ('imagen','video','image'))`
+        `(LOWER(COALESCE(tipo,'')) IN ('imagen','image') OR (COALESCE(ruta_archivo,'') != '' AND LOWER(COALESCE(tipo,'')) NOT IN ('video','video_note','ptv','gif') AND LOWER(ruta_archivo) NOT LIKE '%.mp4' AND LOWER(ruta_archivo) NOT LIKE '%.mov' AND LOWER(ruta_archivo) NOT LIKE '%.webm' AND LOWER(ruta_archivo) NOT LIKE '%.3gp' AND LOWER(ruta_archivo) NOT LIKE '%.mkv' AND LOWER(ruta_archivo) NOT LIKE '%.m4v'))`
+      );
+    } else if (filter === 'video') {
+      whereParts.push(
+        `(LOWER(COALESCE(tipo,'')) IN ('video','video_note','ptv','gif') OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.mp4' OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.mov' OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.webm' OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.3gp' OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.mkv' OR LOWER(COALESCE(ruta_archivo,'')) LIKE '%.m4v')`
       );
     } else if (filter === 'text') {
       whereParts.push(
-        `(COALESCE(ruta_archivo, '') = '' AND LOWER(COALESCE(tipo,'')) NOT IN ('imagen','video','image'))`
+        `(COALESCE(ruta_archivo, '') = '' AND LOWER(COALESCE(tipo,'')) NOT IN ('imagen','video','image','video_note','ptv','gif'))`
       );
     } else if (filter === 'deleted') {
       whereParts.push(`COALESCE(eliminado, 0) > 0`);
@@ -1570,16 +1703,18 @@ export function queryWaStatusesPage(opts: {
       const contactName =
         String(r.nombre_contacto ?? '').trim() || phone || remitenteJid;
       const deletedEarly = Number(r.eliminado ?? 0) > 0;
-      const isImgOrVid =
-        rawPath !== '' ||
-        ['imagen', 'video', 'image'].includes(String(r.tipo ?? '').toLowerCase());
+      const isVid = isVideoPathOrType(r.tipo, rawPath);
+      const isImg =
+        !isVid &&
+        (rawPath !== '' ||
+          ['imagen', 'image'].includes(String(r.tipo ?? '').toLowerCase()));
 
       return {
         id: String(r.id ?? ''),
         contact_jid: remitenteJid,
         contact_name: contactName,
         avatar_url: lookupAvatar(avatarMap, remitenteJid, phone),
-        kind: isImgOrVid ? 'image' : 'text',
+        kind: isVid ? 'video' : isImg ? 'image' : 'text',
         media_url: mediaUrl,
         text: String(r.contenido ?? ''),
         background_hex: '#0D5C48',

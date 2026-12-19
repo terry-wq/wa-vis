@@ -237,20 +237,36 @@ function toBool(value: unknown): boolean {
   return false;
 }
 
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)$/i;
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic)$/i;
+const AUDIO_EXT_RE = /\.(ogg|opus|mp3|m4a|wav|aac|flac|amr)$/i;
+const DOC_EXT_RE = /\.(pdf|docx?|xlsx?|pptx?|txt|csv|zip|rar)$/i;
+
+export function isVideoPathOrType(rawType: unknown, mediaPath: string): boolean {
+  const s = String(rawType ?? '').trim().toLowerCase();
+  const pathLower = mediaPath.toLowerCase();
+  if (VIDEO_EXT_RE.test(pathLower)) return true;
+  if (s === 'video' || s === 'video_note' || s === 'ptv' || s.startsWith('video/')) {
+    return true;
+  }
+  if (s === 'gif' && !IMAGE_EXT_RE.test(pathLower)) return true;
+  return false;
+}
+
 function mapWaAppTipo(rawType: unknown, mediaPath: string, isViewOnce: boolean): MessageKind {
   if (isViewOnce) return 'view_once';
   const s = String(rawType ?? '').trim().toLowerCase();
   const pathLower = mediaPath.toLowerCase();
   if (s === 'view_once') return 'view_once';
   if (s === 'sticker') return 'sticker';
-  if (s === 'imagen' || s === 'image' || s === 'photo' || /\.(jpe?g|png|webp|gif)$/.test(pathLower)) {
+  if (isVideoPathOrType(s, pathLower)) return 'video';
+  if (s === 'imagen' || s === 'image' || s === 'photo' || s.startsWith('image/') || IMAGE_EXT_RE.test(pathLower)) {
     return 'image';
   }
-  if (s === 'video' || /\.(mp4|webm|mov|mkv)$/.test(pathLower)) return 'video';
-  if (s === 'audio' || s === 'ptt' || s === 'voice' || /\.(ogg|opus|mp3|m4a|wav)$/.test(pathLower)) {
+  if (s === 'audio' || s === 'ptt' || s === 'voice' || s.startsWith('audio/') || AUDIO_EXT_RE.test(pathLower)) {
     return 'audio';
   }
-  if (s === 'documento' || s === 'document' || s === 'pdf' || /\.(pdf|docx?|xlsx?|pptx?|zip|rar)$/.test(pathLower)) {
+  if (s === 'documento' || s === 'document' || s === 'pdf' || DOC_EXT_RE.test(pathLower)) {
     return 'document';
   }
   if (s === 'ubicacion' || s === 'location') return 'location';
@@ -284,14 +300,50 @@ function stripSelfSuffix(name: string): string {
   return name.replace(/\s*\((t[uú]|yo|me)\)(\s*\(\+?\d+\))?\s*$/i, '').trim();
 }
 
+const MIME_BY_EXT: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.heic': 'image/heic',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.3gp': 'video/3gpp',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.ogg': 'audio/ogg; codecs=opus',
+  '.opus': 'audio/ogg; codecs=opus',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.amr': 'audio/amr',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.zip': 'application/zip',
+  '.rar': 'application/vnd.rar',
+};
+
 function guessMime(filename: string, kind: MessageKind): string {
   const lower = filename.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.mp4')) return 'video/mp4';
-  if (lower.endsWith('.ogg') || lower.endsWith('.opus')) return 'audio/ogg; codecs=opus';
-  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  const dotIdx = lower.lastIndexOf('.');
+  if (dotIdx !== -1) {
+    const ext = lower.slice(dotIdx);
+    if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+  }
   if (kind === 'image' || kind === 'sticker') return 'image/jpeg';
   if (kind === 'video') return 'video/mp4';
   if (kind === 'audio') return 'audio/ogg';
@@ -632,10 +684,15 @@ export async function buildArchiveFromNativeWaApp(
           String(r.telefono ?? '').trim() ||
           remitenteJid;
         const deletedEarly = toBool(r.eliminado);
-        const isImgOrVid =
-          rawPath !== '' ||
-          String(r.tipo ?? '').toLowerCase() === 'imagen' ||
-          String(r.tipo ?? '').toLowerCase() === 'video';
+        const rawTipo = String(r.tipo ?? '').toLowerCase();
+        const isVideo = isVideoPathOrType(rawTipo, rawPath);
+        const isImage =
+          !isVideo &&
+          (rawTipo === 'imagen' ||
+            rawTipo === 'image' ||
+            rawTipo.startsWith('image/') ||
+            IMAGE_EXT_RE.test(rawPath) ||
+            (rawPath !== '' && !AUDIO_EXT_RE.test(rawPath) && !DOC_EXT_RE.test(rawPath)));
 
         const statusBare = remitenteJid.split('@')[0].split(':')[0];
         const statusDigits = String(r.telefono ?? '').replace(/\D/g, '');
@@ -649,7 +706,7 @@ export async function buildArchiveFromNativeWaApp(
           contact_jid: remitenteJid,
           contact_name: contactName,
           avatar_url: statusAvatar,
-          kind: isImgOrVid ? 'image' : 'text',
+          kind: isVideo ? 'video' : isImage ? 'image' : 'text',
           media_url: mediaUrl,
           text: String(r.contenido ?? ''),
           background_hex: '#0D5C48',
@@ -979,13 +1036,14 @@ export async function buildArchiveFromSqlite(
           ? toBool(r[mapping.statusDeletedCol])
           : false;
 
+        const isStatusVideo = isVideoPathOrType(r.tipo ?? r.type ?? r.kind, rawMedia);
         statuses.push({
           id: mapping.statusIdCol
             ? String(r[mapping.statusIdCol] ?? `ST_${idx}`)
             : `ST_${idx}`,
           contact_jid: contact,
           contact_name: contact,
-          kind: rawMedia ? 'image' : 'text',
+          kind: isStatusVideo ? 'video' : rawMedia ? 'image' : 'text',
           media_url: mediaUrl,
           text: mapping.statusTextCol ? String(r[mapping.statusTextCol] ?? '') : '',
           background_hex: '#0D5C48',

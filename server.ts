@@ -13,6 +13,7 @@ import {
 } from './server/auth.ts';
 import {
   getPublicDataStatus,
+  getSafeMediaMime,
   inspectConfiguredDataDir,
   queryWaAuditPage,
   queryWaChatMessagesPage,
@@ -242,9 +243,62 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const stat = fs.statSync(resolved);
+    const totalSize = stat.size;
+    const contentType = getSafeMediaMime(resolved);
+    const isInline =
+      contentType.startsWith('image/') ||
+      contentType.startsWith('video/') ||
+      contentType.startsWith('audio/') ||
+      contentType === 'application/pdf';
+    const fileName = path.basename(resolved).replace(/["\r\n]/g, '_');
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'private, max-age=300');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(resolved);
+    res.setHeader(
+      'Content-Disposition',
+      `${isInline ? 'inline' : 'attachment'}; filename="${fileName}"`
+    );
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+      const end = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1;
+      if (
+        Number.isNaN(start) ||
+        Number.isNaN(end) ||
+        start >= totalSize ||
+        end < start
+      ) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const clampedEnd = Math.min(end, totalSize - 1);
+      const chunkSize = clampedEnd - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${clampedEnd}/${totalSize}`);
+      res.setHeader('Content-Length', String(chunkSize));
+      const stream = fs.createReadStream(resolved, { start, end: clampedEnd });
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      stream.pipe(res);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
+    const stream = fs.createReadStream(resolved);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+    });
+    stream.pipe(res);
   });
 
   // Integración con Vite en desarrollo o dist/ en producción

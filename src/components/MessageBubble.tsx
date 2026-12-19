@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  ExternalLink,
   EyeOff,
   FilePenLine,
   FileText,
@@ -12,6 +13,7 @@ import {
   Play,
   Reply,
   Trash2,
+  Video,
 } from 'lucide-react';
 import { ArchiveMessage } from '../types/archive';
 import {
@@ -22,6 +24,27 @@ import {
 } from '../utils/formatters';
 import { DiffText } from './DiffText';
 import { ReceiptIcon } from './ReceiptIcon';
+
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)(\?|#|$)/i;
+
+function isVideoAttachment(message: ArchiveMessage): boolean {
+  if (!message.media) return false;
+  if (message.kind === 'video') return true;
+  if (message.kind === 'view_once') {
+    const mime = (message.media.mime_type ?? '').toLowerCase();
+    const fname = message.media.filename ?? '';
+    const spath = message.media.storage_path ?? '';
+    return mime.startsWith('video/') || VIDEO_EXT_RE.test(fname) || VIDEO_EXT_RE.test(spath);
+  }
+  return false;
+}
+
+function isImageAttachment(message: ArchiveMessage): boolean {
+  if (!message.media) return false;
+  if (message.kind === 'image' || message.kind === 'sticker') return true;
+  if (message.kind === 'view_once') return !isVideoAttachment(message);
+  return false;
+}
 
 interface MessageBubbleProps {
   message: ArchiveMessage;
@@ -46,28 +69,63 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
 }) => {
   const [showVersions, setShowVersions] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [audioFailed, setAudioFailed] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [progressSec, setProgressSec] = useState(0);
+  const [audioDuration, setAudioDuration] = useState<number>(
+    message.media?.duration_sec ?? 0
+  );
 
-  const duration = message.media?.duration_sec ?? 30;
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mediaUrl = message.media?.url;
 
   useEffect(() => {
-    if (!isPlaying) return;
-    const timer = window.setInterval(() => {
-      setProgressSec((prev) => {
-        if (prev + 1 >= duration) {
-          setIsPlaying(false);
-          return 0;
-        }
-        return prev + 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, duration]);
+    setImgFailed(false);
+    setVideoFailed(false);
+    setAudioFailed(false);
+    setIsPlaying(false);
+    setProgressSec(0);
+    setAudioDuration(message.media?.duration_sec ?? 0);
+  }, [mediaUrl, message.media?.duration_sec]);
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+    };
+  }, []);
+
+  const handleToggleAudio = async () => {
+    const el = audioRef.current;
+    if (!el || !mediaUrl || audioFailed) return;
+    if (isPlaying) {
+      el.pause();
+      return;
+    }
+    try {
+      await el.play();
+    } catch {
+      setAudioFailed(true);
+      setIsPlaying(false);
+    }
+  };
+
+  const handleSeekAudio = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = audioRef.current;
+    const effectiveDur = audioDuration || message.media?.duration_sec || 0;
+    if (!el || !effectiveDur || !Number.isFinite(effectiveDur)) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * effectiveDur;
+    setProgressSec(el.currentTime);
+  };
 
   const versions = message.versions ?? [];
   const hasMultipleVersions = message.is_edited && versions.length > 1;
   const alignRight = message.from_me;
+  const showAsVideo = isVideoAttachment(message);
+  const showAsImage = isImageAttachment(message);
+  const effectiveDuration = audioDuration || message.media?.duration_sec || 0;
 
   const bubbleClasses = message.is_deleted
     ? 'bg-rose-50/95 dark:bg-[#241518] border border-rose-200/90 dark:border-rose-900/60 text-[#2b1518] dark:text-[#f8dfe2]'
@@ -188,9 +246,13 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               </div>
             )}
 
-            {/* Imagen o Sticker adjunto */}
-            {(message.kind === 'image' || message.kind === 'sticker' || (message.kind === 'view_once' && message.media)) && message.media && (
-              <div className={`overflow-hidden rounded-xl border border-black/5 dark:border-white/10 ${message.kind === 'sticker' ? 'max-w-[160px] bg-transparent' : ''}`}>
+            {/* Imagen o Sticker adjunto (excluye videos de view_once) */}
+            {showAsImage && message.media && (
+              <div
+                className={`overflow-hidden rounded-xl border border-black/5 dark:border-white/10 ${
+                  message.kind === 'sticker' ? 'max-w-[160px] bg-transparent' : ''
+                }`}
+              >
                 {message.media.url && !imgFailed ? (
                   <button
                     type="button"
@@ -207,66 +269,147 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                       alt={message.media.caption || message.media.filename}
                       referrerPolicy="no-referrer"
                       onError={() => setImgFailed(true)}
-                      className={`w-full ${message.kind === 'sticker' ? 'max-h-[160px] object-contain' : 'max-h-[300px] object-cover'} hover:scale-[1.01] transition-transform`}
+                      className={`w-full ${
+                        message.kind === 'sticker'
+                          ? 'max-h-[160px] object-contain'
+                          : 'max-h-[300px] object-cover'
+                      } hover:scale-[1.01] transition-transform`}
                     />
                   </button>
                 ) : (
-                  <div className="h-32 px-4 flex flex-col items-center justify-center bg-[#f1f5f3] dark:bg-[#192622] text-xs text-[#52665f] dark:text-[#89a098] text-center">
-                    <span className="truncate max-w-full">{message.media.filename}</span>
+                  <div className="h-32 px-4 flex flex-col items-center justify-center gap-1 bg-[#f1f5f3] dark:bg-[#192622] text-xs text-[#52665f] dark:text-[#89a098] text-center">
+                    <span className="truncate max-w-full font-medium">
+                      {message.media.filename}
+                    </span>
                     {message.media.size_bytes > 0 && (
-                      <span className="font-mono text-[11px] mt-1">
+                      <span className="font-mono text-[11px]">
                         {formatBytes(message.media.size_bytes)}
                       </span>
                     )}
-                    <span className="text-[10.5px] mt-1 opacity-75">
-                      Selecciona la carpeta data/ para visualizar
-                    </span>
+                    {message.media.url ? (
+                      <a
+                        href={message.media.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#0d7a5f] dark:text-[#44cfab] hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Abrir / descargar archivo
+                      </a>
+                    ) : (
+                      <span className="text-[10.5px] opacity-75">
+                        Archivo no localizado en data/media/
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Video adjunto */}
-            {message.kind === 'video' && message.media && (
+            {/* Video adjunto (incluye view_once de tipo video) */}
+            {showAsVideo && message.media && (
               <div className="overflow-hidden rounded-xl border border-black/5 dark:border-white/10 bg-black">
-                {message.media.url ? (
+                {message.media.url && !videoFailed ? (
                   <video
+                    key={message.media.url}
                     src={message.media.url}
                     controls
+                    playsInline
                     preload="metadata"
-                    className="w-full max-h-[320px]"
-                  />
+                    onError={() => setVideoFailed(true)}
+                    className="w-full max-h-[360px] bg-black"
+                  >
+                    Tu navegador no puede reproducir este formato de video.
+                  </video>
                 ) : (
-                  <div className="h-32 px-4 flex flex-col items-center justify-center bg-[#15201d] text-xs text-[#9cb2aa] text-center">
-                    <span className="truncate max-w-full">{message.media.filename}</span>
-                    <span className="text-[10.5px] mt-1 opacity-75">
-                      Selecciona la carpeta data/ para reproducir
+                  <div className="h-36 px-4 flex flex-col items-center justify-center gap-1.5 bg-[#15201d] text-xs text-[#9cb2aa] text-center">
+                    <Video className="w-5 h-5 opacity-80" />
+                    <span className="truncate max-w-full font-medium text-[#d6e6e0]">
+                      {message.media.filename}
                     </span>
+                    {message.media.url ? (
+                      <a
+                        href={message.media.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#44cfab] hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Abrir / descargar video
+                      </a>
+                    ) : (
+                      <span className="text-[10.5px] opacity-75">
+                        Archivo no localizado en data/media/
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Nota de voz */}
+            {/* Nota de voz / audio real */}
             {message.kind === 'audio' && message.media && (
-              <div className="flex items-center gap-3 py-1">
-                <button
-                  type="button"
-                  onClick={() => setIsPlaying((p) => !p)}
-                  aria-label={isPlaying ? 'Pausar nota de voz' : 'Reproducir nota de voz'}
-                  className="w-9 h-9 rounded-full bg-[#0d7a5f] dark:bg-[#2fb892] text-white dark:text-[#081310] flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 transition-opacity"
-                >
-                  {isPlaying ? (
-                    <Pause className="w-4 h-4" />
-                  ) : (
-                    <Play className="w-4 h-4 ml-0.5" />
-                  )}
-                </button>
-                <div className="flex-1 min-w-[160px]">
-                  <div className="flex items-center gap-[3px] h-7">
-                    {(message.media.waveform ?? [30, 50, 70, 40, 80, 60, 45, 75, 50, 30, 65, 85, 55, 40, 60, 35]).map(
-                      (amp, idx, arr) => {
-                        const playedRatio = progressSec / Math.max(duration, 1);
+              <div className="space-y-1.5 py-1">
+                {message.media.url && (
+                  <audio
+                    ref={audioRef}
+                    src={message.media.url}
+                    preload="metadata"
+                    onPlay={() => setIsPlaying(true)}
+                    onPause={() => setIsPlaying(false)}
+                    onEnded={() => {
+                      setIsPlaying(false);
+                      setProgressSec(0);
+                    }}
+                    onLoadedMetadata={(e) => {
+                      const d = e.currentTarget.duration;
+                      if (Number.isFinite(d) && d > 0) {
+                        setAudioDuration(d);
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      setProgressSec(e.currentTarget.currentTime);
+                    }}
+                    onError={() => {
+                      setAudioFailed(true);
+                      setIsPlaying(false);
+                    }}
+                    className="hidden"
+                  />
+                )}
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleToggleAudio}
+                    disabled={!message.media.url || audioFailed}
+                    aria-label={isPlaying ? 'Pausar nota de voz' : 'Reproducir nota de voz'}
+                    className="w-9 h-9 rounded-full bg-[#0d7a5f] dark:bg-[#2fb892] text-white dark:text-[#081310] flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-opacity"
+                  >
+                    {isPlaying ? (
+                      <Pause className="w-4 h-4" />
+                    ) : (
+                      <Play className="w-4 h-4 ml-0.5" />
+                    )}
+                  </button>
+                  <div className="flex-1 min-w-[160px]">
+                    <div
+                      onClick={handleSeekAudio}
+                      role="slider"
+                      aria-label="Progreso del audio"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.round(effectiveDuration)}
+                      aria-valuenow={Math.round(progressSec)}
+                      className={`flex items-center gap-[3px] h-7 ${
+                        message.media.url && !audioFailed ? 'cursor-pointer' : ''
+                      }`}
+                    >
+                      {(
+                        message.media.waveform ?? [
+                          30, 50, 70, 40, 80, 60, 45, 75, 50, 30, 65, 85, 55, 40, 60, 35,
+                        ]
+                      ).map((amp, idx, arr) => {
+                        const playedRatio =
+                          effectiveDuration > 0 ? progressSec / effectiveDuration : 0;
                         const barPassed = idx / arr.length < playedRatio;
                         return (
                           <div
@@ -279,33 +422,78 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                             }`}
                           />
                         );
-                      }
-                    )}
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#52665f] dark:text-[#8fa69e]">
-                    <span>{formatDuration(isPlaying ? progressSec : duration)}</span>
-                    <span>{message.media.filename}</span>
+                      })}
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[#52665f] dark:text-[#8fa69e]">
+                      <span>
+                        {effectiveDuration > 0
+                          ? formatDuration(isPlaying ? progressSec : effectiveDuration)
+                          : message.media.url
+                          ? '--:--'
+                          : 'N/D'}
+                      </span>
+                      <span className="truncate">{message.media.filename}</span>
+                    </div>
                   </div>
                 </div>
+                {audioFailed && message.media.url && (
+                  <a
+                    href={message.media.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0d7a5f] dark:text-[#44cfab] hover:underline"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    No se pudo reproducir aquí · Descargar audio
+                  </a>
+                )}
               </div>
             )}
 
             {/* Documento */}
-            {message.kind === 'document' && message.media && (
-              <div className="flex items-center gap-3 p-3 rounded-xl bg-black/[0.035] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.06]">
-                <div className="w-10 h-10 rounded-lg bg-[#0d7a5f]/12 dark:bg-[#2fb892]/15 text-[#0d7a5f] dark:text-[#5ad6b2] flex items-center justify-center shrink-0">
-                  <FileText className="w-5 h-5" />
+            {message.kind === 'document' &&
+              message.media &&
+              (message.media.url ? (
+                <a
+                  href={message.media.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-3 p-3 rounded-xl bg-black/[0.035] dark:bg-white/[0.05] hover:bg-black/[0.06] dark:hover:bg-white/[0.08] border border-black/[0.05] dark:border-white/[0.06] transition-colors"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-[#0d7a5f]/12 dark:bg-[#2fb892]/15 text-[#0d7a5f] dark:text-[#5ad6b2] flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium truncate">
+                      {message.media.filename}
+                    </p>
+                    <p className="text-[11px] font-mono tabular-nums text-[#52665f] dark:text-[#8fa69e] mt-0.5 truncate">
+                      {message.media.size_bytes > 0
+                        ? `${formatBytes(message.media.size_bytes)} · `
+                        : ''}
+                      {message.media.mime_type}
+                    </p>
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-[#52665f] dark:text-[#8fa69e] shrink-0" />
+                </a>
+              ) : (
+                <div className="flex items-center gap-3 p-3 rounded-xl bg-black/[0.035] dark:bg-white/[0.05] border border-black/[0.05] dark:border-white/[0.06]">
+                  <div className="w-10 h-10 rounded-lg bg-[#0d7a5f]/12 dark:bg-[#2fb892]/15 text-[#0d7a5f] dark:text-[#5ad6b2] flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium truncate">
+                      {message.media.filename}
+                    </p>
+                    <p className="text-[11px] font-mono tabular-nums text-[#52665f] dark:text-[#8fa69e] mt-0.5 truncate">
+                      {message.media.size_bytes > 0
+                        ? `${formatBytes(message.media.size_bytes)} · `
+                        : ''}
+                      {message.media.mime_type}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium truncate">
-                    {message.media.filename}
-                  </p>
-                  <p className="text-[11px] font-mono tabular-nums text-[#52665f] dark:text-[#8fa69e] mt-0.5">
-                    {formatBytes(message.media.size_bytes)} · {message.media.mime_type}
-                  </p>
-                </div>
-              </div>
-            )}
+              ))}
 
             {/* Ubicación */}
             {message.kind === 'location' && message.location && (
@@ -341,9 +529,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
                   className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
                 >
                   <FilePenLine className="w-3.5 h-3.5" />
-                  <span>
-                    Editado · {versions.length} versiones guardadas
-                  </span>
+                  <span>Editado · {versions.length} versiones guardadas</span>
                   {showVersions ? (
                     <ChevronUp className="w-3.5 h-3.5" />
                   ) : (
@@ -406,9 +592,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#8ca39b] shrink-0">
-            {message.is_edited && !hasMultipleVersions && (
-              <span>editado ·</span>
-            )}
+            {message.is_edited && !hasMultipleVersions && <span>editado ·</span>}
             <span>{formatTime(message.timestamp)}</span>
             {message.from_me && <ReceiptIcon state={message.receipts.state} />}
           </div>

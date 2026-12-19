@@ -5,10 +5,13 @@ import {
   ChevronRight,
   CircleDot,
   Clock,
+  ExternalLink,
   Eye,
   Loader2,
+  Play,
   Search,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { ArchivedStatus } from '../types/archive';
@@ -35,7 +38,7 @@ interface StatusContactGroup {
 }
 
 type ContactFilter = 'all' | 'deleted';
-type ItemFilter = 'all' | 'image' | 'text' | 'deleted';
+type ItemFilter = 'all' | 'image' | 'video' | 'text' | 'deleted';
 
 const CONTACTS_PAGE_SIZE = 25;
 const ITEMS_PAGE_SIZE = 18;
@@ -62,6 +65,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [showJson, setShowJson] = useState(false);
+  const [modalVideoFailed, setModalVideoFailed] = useState(false);
 
   // Server-paged state (contacts)
   const [srvContacts, setSrvContacts] = useState<StatusContactGroup[]>([]);
@@ -111,7 +115,12 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
         ) {
           existing.lastPostedAt = s.posted_at;
           existing.latestText =
-            s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado');
+            s.text ||
+            (s.kind === 'video'
+              ? 'Video sin texto'
+              : s.kind === 'image'
+              ? 'Imagen sin texto'
+              : 'Estado');
         }
       } else {
         map.set(key, {
@@ -123,7 +132,12 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
           deletedCount: s.deleted_early ? 1 : 0,
           lastPostedAt: s.posted_at,
           latestText:
-            s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado'),
+            s.text ||
+            (s.kind === 'video'
+              ? 'Video sin texto'
+              : s.kind === 'image'
+              ? 'Imagen sin texto'
+              : 'Estado'),
           items: [s],
         });
       }
@@ -345,6 +359,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
     if (serverPaged || !selectedGroup?.items) return [];
     return selectedGroup.items.filter((s) => {
       if (itemFilter === 'image') return s.kind === 'image';
+      if (itemFilter === 'video') return s.kind === 'video';
       if (itemFilter === 'text') return s.kind === 'text';
       if (itemFilter === 'deleted') return s.deleted_early;
       return true;
@@ -452,6 +467,10 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
     activeIndex !== null && visibleItems[activeIndex]
       ? visibleItems[activeIndex]
       : null;
+
+  useEffect(() => {
+    setModalVideoFailed(false);
+  }, [activeStatus?.id, activeStatus?.media_url]);
 
   const totalStatusesDisplay = serverPaged ? srvTotalStatuses : statuses.length;
   const totalDeletedDisplay = serverPaged
@@ -699,6 +718,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                   [
                     ['all', 'Todos'],
                     ['image', 'Imágenes'],
+                    ['video', 'Videos'],
                     ['text', 'Texto'],
                     ['deleted', 'Eliminados'],
                   ] as Array<[ItemFilter, string]>
@@ -759,7 +779,42 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                           }}
                           className="relative aspect-[4/3] w-full overflow-hidden text-left cursor-pointer"
                         >
-                          {status.kind === 'image' && status.media_url ? (
+                          {status.kind === 'video' && status.media_url ? (
+                            <div className="relative w-full h-full bg-black">
+                              <video
+                                src={`${status.media_url}#t=0.1`}
+                                preload="metadata"
+                                muted
+                                playsInline
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                              />
+                              <div className="absolute inset-0 bg-black/25 group-hover:bg-black/15 transition-colors flex items-center justify-center">
+                                <div className="w-11 h-11 rounded-full bg-black/65 text-white flex items-center justify-center border border-white/20">
+                                  <Play className="w-5 h-5 ml-0.5" />
+                                </div>
+                              </div>
+                              {status.text && (
+                                <>
+                                  <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 to-transparent" />
+                                  <p className="absolute bottom-3 left-3.5 right-3.5 text-sm text-white leading-snug line-clamp-2">
+                                    {status.text}
+                                  </p>
+                                </>
+                              )}
+                            </div>
+                          ) : status.kind === 'video' && !status.media_url ? (
+                            <div className="w-full h-full bg-[#15201d] p-5 flex flex-col items-center justify-center gap-1.5 text-center text-[#9cb2aa]">
+                              <Video className="w-5 h-5 opacity-80" />
+                              <span className="text-xs font-mono truncate max-w-full">
+                                {status.storage_path.split(/[\\/]/).pop()}
+                              </span>
+                              {status.text && (
+                                <p className="mt-1 text-xs text-[#d5e5df] line-clamp-2">
+                                  {status.text}
+                                </p>
+                              )}
+                            </div>
+                          ) : status.kind === 'image' && status.media_url ? (
                             <>
                               <img
                                 src={status.media_url}
@@ -807,7 +862,11 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                               {formatDateTime(status.posted_at)}
                             </span>
                             <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93] shrink-0">
-                              {status.kind === 'image' ? 'Multimedia' : 'Texto'}
+                              {status.kind === 'video'
+                                ? 'Video'
+                                : status.kind === 'image'
+                                ? 'Imagen'
+                                : 'Texto'}
                             </span>
                           </div>
 
@@ -914,7 +973,36 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
               </pre>
             ) : (
               <div className="relative">
-                {activeStatus.kind === 'image' && activeStatus.media_url ? (
+                {activeStatus.kind === 'video' && activeStatus.media_url ? (
+                  modalVideoFailed ? (
+                    <div className="h-[340px] px-8 flex flex-col items-center justify-center gap-3 bg-[#101816] text-center">
+                      <Video className="w-8 h-8 text-white/60" />
+                      <p className="text-sm text-white/85">
+                        El navegador no pudo reproducir este formato de video.
+                      </p>
+                      <a
+                        href={activeStatus.media_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0d7a5f] hover:bg-[#0b6851] text-white text-xs font-medium transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Abrir / descargar video
+                      </a>
+                    </div>
+                  ) : (
+                    <video
+                      key={activeStatus.media_url}
+                      src={activeStatus.media_url}
+                      controls
+                      autoPlay
+                      playsInline
+                      preload="metadata"
+                      onError={() => setModalVideoFailed(true)}
+                      className="w-full max-h-[58vh] bg-black"
+                    />
+                  )
+                ) : activeStatus.kind === 'image' && activeStatus.media_url ? (
                   <img
                     src={activeStatus.media_url}
                     alt={activeStatus.text || activeStatus.contact_name}
@@ -965,16 +1053,30 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
             )}
 
             <div className="px-5 py-4 border-t border-white/10 space-y-2">
-              {activeStatus.kind === 'image' && activeStatus.text && (
-                <p className="text-sm text-white/90">{activeStatus.text}</p>
-              )}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono tabular-nums text-white/65">
-                <span className="inline-flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  Capturado {formatDateTime(activeStatus.captured_at)}
-                </span>
-                <span>{activeStatus.view_count} vistas</span>
-                <span className="truncate">{activeStatus.storage_path}</span>
+              {(activeStatus.kind === 'image' || activeStatus.kind === 'video') &&
+                activeStatus.text && (
+                  <p className="text-sm text-white/90">{activeStatus.text}</p>
+                )}
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-[11.5px] font-mono tabular-nums text-white/65">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
+                  <span className="inline-flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    Capturado {formatDateTime(activeStatus.captured_at)}
+                  </span>
+                  <span>{activeStatus.view_count} vistas</span>
+                  <span className="truncate">{activeStatus.storage_path}</span>
+                </div>
+                {activeStatus.media_url && (
+                  <a
+                    href={activeStatus.media_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 font-sans text-xs font-medium text-[#44cfab] hover:underline shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Abrir archivo
+                  </a>
+                )}
               </div>
               {activeStatus.deleted_early && activeStatus.deleted_at && (
                 <p className="text-xs text-rose-300 inline-flex items-center gap-1.5">

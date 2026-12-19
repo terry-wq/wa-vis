@@ -8,7 +8,7 @@ export interface IndexedMediaFolder {
   allUrls: string[];
 }
 
-const MEDIA_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|mp3|ogg|opus|m4a|wav|aac|mp4|webm|mov|pdf)$/i;
+const MEDIA_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|avif|heic|mp3|ogg|opus|m4a|wav|aac|flac|amr|mp4|m4v|webm|mov|3gp|mkv|avi|pdf|docx?|xlsx?|pptx?|txt|csv|zip|rar)$/i;
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();

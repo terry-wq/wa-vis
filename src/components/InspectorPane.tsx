@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import {
   Check,
   Copy,
+  ExternalLink,
   FilePenLine,
+  Play,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,6 +30,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onOpenImage,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [activeVideo, setActiveVideo] = useState<{ url: string; caption: string } | null>(
+    null
+  );
 
   const handleCopyJson = async () => {
     if (!selectedMessage) return;
@@ -40,9 +45,25 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     }
   };
 
+  const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)(\?|#|$)/i;
+  const isVideoMsg = (m: ArchiveMessage) => {
+    if (!m.media?.url) return false;
+    if (m.kind === 'video') return true;
+    if (m.kind === 'view_once') {
+      const mime = (m.media.mime_type ?? '').toLowerCase();
+      return (
+        mime.startsWith('video/') ||
+        VIDEO_EXT_RE.test(m.media.filename ?? '') ||
+        VIDEO_EXT_RE.test(m.media.storage_path ?? '')
+      );
+    }
+    return false;
+  };
   const editedCount = chat.messages.filter((m) => m.is_edited).length;
   const deletedCount = chat.messages.filter((m) => m.is_deleted).length;
-  const mediaMessages = chat.messages.filter((m) => m.kind === 'image' && m.media?.url);
+  const mediaMessages = chat.messages.filter(
+    (m) => m.media?.url && (m.kind === 'image' || m.kind === 'video' || m.kind === 'view_once')
+  );
 
   return (
     <aside
@@ -157,29 +178,57 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             {mediaMessages.length > 0 && (
               <div>
                 <h4 className="text-xs font-semibold text-[#52665f] dark:text-[#89a098] mb-3">
-                  Imágenes almacenadas ({mediaMessages.length})
+                  Multimedia almacenada ({mediaMessages.length})
                 </h4>
                 <div className="grid grid-cols-2 gap-2">
-                  {mediaMessages.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() =>
-                        onOpenImage(
-                          m.media!.url!,
-                          m.media!.caption || m.media!.filename
-                        )
-                      }
-                      className="overflow-hidden rounded-lg border border-black/5 dark:border-white/10 aspect-[4/3] cursor-zoom-in"
-                    >
-                      <img
-                        src={m.media!.url!}
-                        alt={m.media!.filename}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover hover:scale-105 transition-transform"
-                      />
-                    </button>
-                  ))}
+                  {mediaMessages.map((m) => {
+                    const isVid = isVideoMsg(m);
+                    return isVid ? (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          setActiveVideo({
+                            url: m.media!.url!,
+                            caption: m.media!.caption || m.media!.filename,
+                          })
+                        }
+                        className="relative overflow-hidden rounded-lg border border-black/5 dark:border-white/10 aspect-[4/3] bg-black cursor-pointer group"
+                      >
+                        <video
+                          src={`${m.media!.url!}#t=0.1`}
+                          preload="metadata"
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/30 group-hover:bg-black/20 flex items-center justify-center transition-colors">
+                          <div className="w-8 h-8 rounded-full bg-black/70 text-white flex items-center justify-center border border-white/20">
+                            <Play className="w-3.5 h-3.5 ml-0.5" />
+                          </div>
+                        </div>
+                      </button>
+                    ) : (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          onOpenImage(
+                            m.media!.url!,
+                            m.media!.caption || m.media!.filename
+                          )
+                        }
+                        className="overflow-hidden rounded-lg border border-black/5 dark:border-white/10 aspect-[4/3] cursor-zoom-in"
+                      >
+                        <img
+                          src={m.media!.url!}
+                          alt={m.media!.filename}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover hover:scale-105 transition-transform"
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -354,6 +403,53 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
           </>
         )}
       </div>
+
+      {activeVideo && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeVideo.caption}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setActiveVideo(null)}
+        >
+          <div
+            className="w-full max-w-2xl rounded-2xl overflow-hidden bg-[#101816] border border-white/10 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-3">
+              <p className="text-sm font-medium truncate">{activeVideo.caption}</p>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={activeVideo.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-md bg-white/10 hover:bg-white/20"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Abrir
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveVideo(null)}
+                  aria-label="Cerrar video"
+                  className="p-1.5 rounded-md hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <video
+              key={activeVideo.url}
+              src={activeVideo.url}
+              controls
+              autoPlay
+              playsInline
+              preload="metadata"
+              className="w-full max-h-[70vh] bg-black"
+            />
+          </div>
+        </div>
+      )}
     </aside>
   );
 };
