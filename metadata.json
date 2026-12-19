@@ -1,0 +1,6 @@
+{
+  "name": "Archivo WA",
+  "description": "Visor moderno de solo lectura para conversaciones, estados, ediciones y mensajes eliminados almacenados por wa-reporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
