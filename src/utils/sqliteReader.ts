@@ -264,6 +264,26 @@ function inferReceipt(raw: unknown): ReceiptState {
   return 'read';
 }
 
+function detectWaAppFromMe(row: Record<string, unknown>): boolean {
+  if ('from_me' in row && row.from_me !== null && row.from_me !== undefined) {
+    return toBool(row.from_me);
+  }
+  if ('is_from_me' in row && row.is_from_me !== null && row.is_from_me !== undefined) {
+    return toBool(row.is_from_me);
+  }
+  const nombre = String(row.nombre_contacto ?? '').trim();
+  const remitente = String(row.remitente ?? '').trim();
+  const selfNameRe = /^(t[uú]|yo|me)$/i;
+  const selfSuffixRe = /\((t[uú]|yo|me)\)(\s*\(\+?\d+\))?$/i;
+  if (selfNameRe.test(nombre) || selfSuffixRe.test(nombre)) return true;
+  if (selfNameRe.test(remitente) || selfSuffixRe.test(remitente)) return true;
+  return false;
+}
+
+function stripSelfSuffix(name: string): string {
+  return name.replace(/\s*\((t[uú]|yo|me)\)(\s*\(\+?\d+\))?\s*$/i, '').trim();
+}
+
 function guessMime(filename: string, kind: MessageKind): string {
   const lower = filename.toLowerCase();
   if (lower.endsWith('.png')) return 'image/png';
@@ -333,8 +353,14 @@ export async function buildArchiveFromNativeWaApp(
         trackedContacts.push(item);
         if (key) contactByKey.set(key, item);
         if (avatarUrl) {
-          if (jid) avatarByKeyOrJid.set(jid, avatarUrl);
+          if (jid) {
+            avatarByKeyOrJid.set(jid, avatarUrl);
+            const bare = jid.split('@')[0].split(':')[0];
+            if (bare) avatarByKeyOrJid.set(bare, avatarUrl);
+          }
           if (key) avatarByKeyOrJid.set(key, avatarUrl);
+          const digits = String(r.telefono ?? '').replace(/\D/g, '');
+          if (digits) avatarByKeyOrJid.set(digits, avatarUrl);
         }
       }
     }
@@ -393,22 +419,56 @@ export async function buildArchiveFromNativeWaApp(
 
     // 4. Mensajes (ordenados cronológicamente)
     const msgRows = queryObjects(db, `SELECT * FROM mensajes ORDER BY timestamp ASC`);
+
+    // Pre-calcula el mejor nombre de chat para conversaciones 1:1 (evita nombrar el chat "Tú")
+    const inferredChatName = new Map<string, string>();
+    const inferredChatPhone = new Map<string, string>();
+    for (const r of msgRows) {
+      const chatId = String(r.chat_id ?? 'sin_chat');
+      const isGroup = toBool(r.es_grupo) || chatId.endsWith('@g.us');
+      const fromMe = detectWaAppFromMe(r);
+      const nc = String(r.nombre_chat ?? '').trim();
+      if (nc && !/^(t[uú]|yo|me)$/i.test(nc) && !inferredChatName.has(chatId)) {
+        inferredChatName.set(chatId, nc);
+      }
+      if (!isGroup && !fromMe) {
+        const contactName = String(r.nombre_contacto ?? '').trim();
+        const phone = String(r.telefono ?? '').trim();
+        if (contactName && !inferredChatName.has(chatId)) {
+          inferredChatName.set(chatId, contactName);
+        }
+        if (phone && !inferredChatPhone.has(chatId)) {
+          inferredChatPhone.set(chatId, phone);
+        }
+      }
+    }
+
     const chatsMap = new Map<string, ArchiveChat>();
 
     for (const r of msgRows) {
       const id = String(r.id ?? '');
       const chatId = String(r.chat_id ?? 'sin_chat');
       const isGroup = toBool(r.es_grupo) || chatId.endsWith('@g.us');
+      const fromMe = detectWaAppFromMe(r);
+      const chatJidPhone = !isGroup && chatId.includes('@') ? chatId.split('@')[0].split(':')[0] : '';
+      const rawChatName = String(r.nombre_chat ?? '').trim();
+      const safeRowChatName =
+        rawChatName && !/^(t[uú]|yo|me)$/i.test(rawChatName)
+          ? stripSelfSuffix(rawChatName)
+          : '';
+
       const chatName =
-        String(r.nombre_chat ?? '').trim() ||
+        safeRowChatName ||
         groupNames.get(chatId) ||
-        (!isGroup ? String(r.nombre_contacto ?? '').trim() : '') ||
+        inferredChatName.get(chatId) ||
+        (!isGroup && !fromMe ? String(r.nombre_contacto ?? '').trim() : '') ||
+        chatJidPhone ||
         chatId;
 
       const senderJid = String(r.remitente ?? chatId);
       const senderPhone = String(r.telefono ?? '');
-      const senderName =
-        String(r.nombre_contacto ?? '').trim() || senderPhone || senderJid;
+      const rawSenderName = String(r.nombre_contacto ?? '').trim() || senderPhone || senderJid;
+      const senderName = fromMe ? stripSelfSuffix(rawSenderName) || 'Tú' : rawSenderName;
 
       const isViewOnce = toBool(r.es_view_once) || String(r.tipo ?? '').toLowerCase() === 'view_once';
       const rawPath = String(r.ruta_archivo ?? '').trim();
@@ -464,7 +524,7 @@ export async function buildArchiveFromNativeWaApp(
         sender_name: senderName,
         phone: senderPhone || undefined,
         fecha_local: String(r.fecha_local ?? '') || undefined,
-        from_me: false,
+        from_me: fromMe,
         timestamp,
         kind,
         text: isDeleted ? '' : contenido,
@@ -493,7 +553,7 @@ export async function buildArchiveFromNativeWaApp(
           ? {
               revoked_at: timestamp,
               revoked_by_jid: senderJid,
-              revoked_by_name: senderName,
+              revoked_by_name: fromMe ? 'Tú' : senderName,
               scope: 'everyone',
               preserved_text: contenidoOriginal || contenido || undefined,
             }
@@ -509,6 +569,9 @@ export async function buildArchiveFromNativeWaApp(
         }
       } else {
         const members = groupMembers.get(chatId) ?? [];
+        const contactPhone = !isGroup
+          ? inferredChatPhone.get(chatId) || (!fromMe ? senderPhone : '') || chatJidPhone || undefined
+          : undefined;
         const participants =
           members.length > 0
             ? members.map((m) => ({
@@ -520,22 +583,30 @@ export async function buildArchiveFromNativeWaApp(
               }))
             : [
                 {
-                  jid: senderJid,
+                  jid: chatId,
                   name: chatName,
                   role: isGroup ? ('admin' as const) : ('member' as const),
-                  phone: senderPhone || undefined,
-                  avatar_url: avatarByKeyOrJid.get(chatId) ?? avatarByKeyOrJid.get(senderJid),
+                  phone: contactPhone,
+                  avatar_url:
+                    avatarByKeyOrJid.get(chatId) ??
+                    (!fromMe ? avatarByKeyOrJid.get(senderJid) : undefined),
                 },
               ];
+
+        const chatBare = chatId.split('@')[0].split(':')[0];
+        const chatPhoneDigits = (contactPhone ?? '').replace(/\D/g, '');
+        const resolvedAvatar =
+          avatarByKeyOrJid.get(chatId) ??
+          (chatBare ? avatarByKeyOrJid.get(chatBare) : undefined) ??
+          (chatPhoneDigits ? avatarByKeyOrJid.get(chatPhoneDigits) : undefined) ??
+          (!isGroup && !fromMe ? avatarByKeyOrJid.get(senderJid) : undefined);
 
         chatsMap.set(chatId, {
           id: chatId,
           name: chatName,
           is_group: isGroup,
-          phone: !isGroup ? senderPhone || undefined : undefined,
-          avatar_url:
-            avatarByKeyOrJid.get(chatId) ??
-            (!isGroup ? avatarByKeyOrJid.get(senderJid) : undefined),
+          phone: contactPhone,
+          avatar_url: resolvedAvatar,
           last_activity: timestamp,
           unread_at_snapshot: 0,
           participants,
@@ -566,11 +637,18 @@ export async function buildArchiveFromNativeWaApp(
           String(r.tipo ?? '').toLowerCase() === 'imagen' ||
           String(r.tipo ?? '').toLowerCase() === 'video';
 
+        const statusBare = remitenteJid.split('@')[0].split(':')[0];
+        const statusDigits = String(r.telefono ?? '').replace(/\D/g, '');
+        const statusAvatar =
+          avatarByKeyOrJid.get(remitenteJid) ??
+          (statusBare ? avatarByKeyOrJid.get(statusBare) : undefined) ??
+          (statusDigits ? avatarByKeyOrJid.get(statusDigits) : undefined);
+
         statuses.push({
           id: String(r.id ?? ''),
           contact_jid: remitenteJid,
           contact_name: contactName,
-          avatar_url: avatarByKeyOrJid.get(remitenteJid),
+          avatar_url: statusAvatar,
           kind: isImgOrVid ? 'image' : 'text',
           media_url: mediaUrl,
           text: String(r.contenido ?? ''),

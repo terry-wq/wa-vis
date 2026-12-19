@@ -398,6 +398,8 @@ export default function App() {
                 filter={chatFilter}
                 onFilterChange={setChatFilter}
                 sourceLabel={archive.metadata.source_label}
+                auditCount={auditEvents.length}
+                onOpenAudit={() => setSection('audit')}
                 onOpenSourceConfig={() => setSection('schema')}
               />
             </div>

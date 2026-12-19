@@ -2,7 +2,6 @@ import React from 'react';
 import {
   CircleDot,
   Database,
-  History,
   LogOut,
   MessageSquareText,
   Moon,
@@ -21,17 +20,45 @@ interface NavRailProps {
   statusCount: number;
 }
 
-const NAV_ITEMS: Array<{
+const PRIMARY_NAV_ITEMS: Array<{
   id: AppSection;
   label: string;
   shortLabel: string;
+  title: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'chats', label: 'Chats', shortLabel: 'Chats', icon: MessageSquareText },
-  { id: 'statuses', label: 'Estados', shortLabel: 'Estados', icon: CircleDot },
-  { id: 'audit', label: 'Historial', shortLabel: 'Cambios', icon: History },
-  { id: 'profiles', label: 'Perfiles', shortLabel: 'Perfiles', icon: UserCircle2 },
-  { id: 'schema', label: 'Datos', shortLabel: 'Datos', icon: Database },
+  {
+    id: 'chats',
+    label: 'Chats',
+    shortLabel: 'Chats',
+    title: 'Conversaciones y cambios',
+    icon: MessageSquareText,
+  },
+  {
+    id: 'statuses',
+    label: 'Estados',
+    shortLabel: 'Estados',
+    title: 'Estados por contacto',
+    icon: CircleDot,
+  },
+  {
+    id: 'profiles',
+    label: 'Perfiles',
+    shortLabel: 'Perfiles',
+    title: 'Historial de fotos de perfil',
+    icon: UserCircle2,
+  },
+];
+
+const MOBILE_NAV_ITEMS = [
+  ...PRIMARY_NAV_ITEMS,
+  {
+    id: 'schema' as AppSection,
+    label: 'Datos',
+    shortLabel: 'Datos',
+    title: 'Origen de datos',
+    icon: Database,
+  },
 ];
 
 export const NavRail: React.FC<NavRailProps> = ({
@@ -45,10 +72,10 @@ export const NavRail: React.FC<NavRailProps> = ({
 }) => {
   return (
     <>
-      {/* Desktop rail lateral */}
+      {/* Desktop rail lateral: 3 apartados principales + utilidades */}
       <aside
         aria-label="Navegación principal"
-        className="hidden md:flex flex-col items-center justify-between w-[76px] shrink-0 py-5 border-r border-[#dde5e0] dark:border-[#1f2d29] bg-white dark:bg-[#111917]"
+        className="hidden md:flex flex-col items-center justify-between w-[80px] shrink-0 py-5 border-r border-[#dde5e0] dark:border-[#1f2d29] bg-white dark:bg-[#111917]"
       >
         <div className="flex flex-col items-center gap-6 w-full">
           <button
@@ -61,11 +88,13 @@ export const NavRail: React.FC<NavRailProps> = ({
           </button>
 
           <nav className="flex flex-col items-center gap-2 w-full px-2">
-            {NAV_ITEMS.map((item) => {
+            {PRIMARY_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const isActive = active === item.id;
+              const isActive =
+                active === item.id ||
+                (item.id === 'chats' && active === 'audit');
               const badgeCount =
-                item.id === 'audit'
+                item.id === 'chats'
                   ? auditCount
                   : item.id === 'statuses'
                   ? statusCount
@@ -76,6 +105,7 @@ export const NavRail: React.FC<NavRailProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onSelect(item.id)}
+                  title={item.title}
                   className={`relative w-full py-2.5 px-1 rounded-xl flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0d7a5f] ${
                     isActive
                       ? 'bg-[#e6f2ee] text-[#0a5e49] dark:bg-[#16312a] dark:text-[#5ad6b2]'
@@ -99,11 +129,29 @@ export const NavRail: React.FC<NavRailProps> = ({
         <div className="flex flex-col items-center gap-2 w-full px-2">
           <button
             type="button"
+            onClick={() => onSelect('schema')}
+            title="Configuración y fuente de datos"
+            aria-current={active === 'schema' ? 'page' : undefined}
+            className={`w-full py-2.5 rounded-xl flex flex-col items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              active === 'schema'
+                ? 'bg-[#e6f2ee] text-[#0a5e49] dark:bg-[#16312a] dark:text-[#5ad6b2]'
+                : 'text-[#52665f] hover:bg-[#f2f6f4] hover:text-[#10201b] dark:text-[#89a098] dark:hover:bg-[#182420] dark:hover:text-[#eaf2ef]'
+            }`}
+          >
+            <Database className="w-[18px] h-[18px]" />
+            <span>Datos</span>
+          </button>
+          <button
+            type="button"
             onClick={onToggleTheme}
             title={isDark ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'}
             className="w-full py-2.5 rounded-xl flex flex-col items-center gap-1 text-[11px] font-medium text-[#52665f] hover:bg-[#f2f6f4] hover:text-[#10201b] dark:text-[#89a098] dark:hover:bg-[#182420] dark:hover:text-[#eaf2ef] transition-colors cursor-pointer"
           >
-            {isDark ? <Sun className="w-[18px] h-[18px]" /> : <Moon className="w-[18px] h-[18px]" />}
+            {isDark ? (
+              <Sun className="w-[18px] h-[18px]" />
+            ) : (
+              <Moon className="w-[18px] h-[18px]" />
+            )}
             <span>{isDark ? 'Claro' : 'Oscuro'}</span>
           </button>
           <button
@@ -121,11 +169,13 @@ export const NavRail: React.FC<NavRailProps> = ({
       {/* Mobile barra inferior */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111917]/95 backdrop-blur-md border-t border-[#dde5e0] dark:border-[#1f2d29] grid grid-cols-5 px-1"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 h-16 bg-white/95 dark:bg-[#111917]/95 backdrop-blur-md border-t border-[#dde5e0] dark:border-[#1f2d29] grid grid-cols-4 px-1"
       >
-        {NAV_ITEMS.map((item) => {
+        {MOBILE_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
-          const isActive = active === item.id;
+          const isActive =
+            active === item.id ||
+            (item.id === 'chats' && active === 'audit');
           return (
             <button
               key={item.id}

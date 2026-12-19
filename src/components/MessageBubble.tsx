@@ -70,10 +70,12 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
   const alignRight = message.from_me;
 
   const bubbleClasses = message.is_deleted
-    ? 'bg-rose-50/90 dark:bg-[#231518] border border-rose-200/90 dark:border-rose-900/60 text-[#2b1518] dark:text-[#f8dfe2]'
+    ? 'bg-rose-50/95 dark:bg-[#241518] border border-rose-200/90 dark:border-rose-900/60 text-[#2b1518] dark:text-[#f8dfe2]'
     : alignRight
-    ? 'bg-[#e3f2ec] dark:bg-[#143028] border border-[#cde5dc] dark:border-[#1f473c] text-[#0f241e] dark:text-[#eaf6f2]'
+    ? 'bg-[#d9f1e8] dark:bg-[#13382d] border border-[#b7e0d0] dark:border-[#1f5747] text-[#0c231c] dark:text-[#eaf6f2]'
     : 'bg-white dark:bg-[#15201d] border border-[#e0e8e3] dark:border-[#22312c] text-[#10201b] dark:text-[#eaf2ef]';
+
+  const showHeader = isGroup || message.is_deleted || Boolean(message.forwarded);
 
   return (
     <div
@@ -81,7 +83,7 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
       className={`group flex w-full ${alignRight ? 'justify-end' : 'justify-start'}`}
     >
       <div
-        className={`relative max-w-[90%] sm:max-w-[78%] lg:max-w-[70%] rounded-2xl px-4 py-3 transition-shadow ${bubbleClasses} ${
+        className={`relative max-w-[90%] sm:max-w-[78%] lg:max-w-[70%] rounded-2xl px-4 py-2.5 transition-shadow ${bubbleClasses} ${
           isSelected
             ? 'ring-2 ring-[#0d7a5f] dark:ring-[#2fb892]'
             : isHighlighted
@@ -90,39 +92,51 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
         }`}
       >
         {/* Cabecera de remitente en grupos o mensajes eliminados */}
-        <div className="flex items-center justify-between gap-4 mb-1">
-          <div className="flex items-center gap-2 min-w-0">
-            {(isGroup || message.is_deleted) && (
-              <span
-                className={`text-xs font-semibold truncate ${
-                  message.is_deleted
-                    ? 'text-rose-800 dark:text-rose-300'
-                    : alignRight
-                    ? 'text-[#0a5e49] dark:text-[#66dcb9]'
-                    : 'text-[#0d7a5f] dark:text-[#5ad6b2]'
-                }`}
-              >
-                {message.sender_name}
-              </span>
-            )}
-            {message.forwarded && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-[#5c716a] dark:text-[#849b93] italic">
-                <Forward className="w-3 h-3" />
-                Reenviado
-              </span>
-            )}
-          </div>
+        {showHeader ? (
+          <div className="flex items-center justify-between gap-4 mb-1">
+            <div className="flex items-center gap-2 min-w-0">
+              {(isGroup || message.is_deleted) && (
+                <span
+                  className={`text-xs font-semibold truncate ${
+                    message.is_deleted
+                      ? 'text-rose-800 dark:text-rose-300'
+                      : alignRight
+                      ? 'text-[#0a5e49] dark:text-[#66dcb9]'
+                      : 'text-[#0d7a5f] dark:text-[#5ad6b2]'
+                  }`}
+                >
+                  {alignRight ? 'Tú' : message.sender_name}
+                </span>
+              )}
+              {message.forwarded && (
+                <span className="inline-flex items-center gap-1 text-[11px] text-[#5c716a] dark:text-[#849b93] italic">
+                  <Forward className="w-3 h-3" />
+                  Reenviado
+                </span>
+              )}
+            </div>
 
+            <button
+              type="button"
+              onClick={() => onInspect(message)}
+              title="Inspeccionar metadatos y JSON"
+              aria-label="Inspeccionar mensaje"
+              className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 p-1 -mr-1 -mt-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[#52665f] dark:text-[#96ada5] transition-opacity cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
           <button
             type="button"
             onClick={() => onInspect(message)}
             title="Inspeccionar metadatos y JSON"
             aria-label="Inspeccionar mensaje"
-            className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 p-1 -mr-1 -mt-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[#52665f] dark:text-[#96ada5] transition-opacity cursor-pointer"
+            className="absolute top-2 right-2 opacity-60 md:opacity-0 md:group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded-md bg-inherit hover:bg-black/5 dark:hover:bg-white/10 text-[#52665f] dark:text-[#96ada5] transition-opacity cursor-pointer z-10"
           >
             <Info className="w-3.5 h-3.5" />
           </button>
-        </div>
+        )}
 
         {/* Mensaje citado */}
         {quotedMessage && (

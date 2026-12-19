@@ -1,35 +1,138 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
   Clock,
   Eye,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { ArchivedStatus } from '../types/archive';
-import { formatDateTime, formatTime } from '../utils/formatters';
+import { formatDateTime, formatShortDate, formatTime } from '../utils/formatters';
 import { Avatar } from './Avatar';
 
 interface StatusesViewProps {
   statuses: ArchivedStatus[];
 }
 
-type StatusFilter = 'all' | 'image' | 'text' | 'deleted';
+interface StatusContactGroup {
+  key: string;
+  jid: string;
+  name: string;
+  avatar_url?: string;
+  items: ArchivedStatus[];
+  deletedCount: number;
+  lastPostedAt: string;
+  latestText: string;
+}
+
+type ContactFilter = 'all' | 'deleted';
+type ItemFilter = 'all' | 'image' | 'text' | 'deleted';
+
+function getDisplayPhone(jid: string): string {
+  if (!jid || jid.endsWith('@g.us')) return jid;
+  if (jid.includes('@')) {
+    const bare = jid.split('@')[0].split(':')[0];
+    return /^\d{7,}$/.test(bare) ? `+${bare}` : bare;
+  }
+  return jid;
+}
 
 export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
-  const [filter, setFilter] = useState<StatusFilter>('all');
+  const [contactQuery, setContactQuery] = useState('');
+  const [contactFilter, setContactFilter] = useState<ContactFilter>('all');
+  const [itemFilter, setItemFilter] = useState<ItemFilter>('all');
+  const [selectedContactKey, setSelectedContactKey] = useState<string | null>(null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [showJson, setShowJson] = useState(false);
 
-  const filtered = useMemo(() => {
-    return statuses.filter((s) => {
-      if (filter === 'image') return s.kind === 'image';
-      if (filter === 'text') return s.kind === 'text';
-      if (filter === 'deleted') return s.deleted_early;
+  const contactGroups = useMemo<StatusContactGroup[]>(() => {
+    const map = new Map<string, StatusContactGroup>();
+    for (const s of statuses) {
+      const key = (s.contact_jid || s.contact_name || 'desconocido').trim();
+      const existing = map.get(key);
+      if (existing) {
+        existing.items.push(s);
+        if (!existing.avatar_url && s.avatar_url) {
+          existing.avatar_url = s.avatar_url;
+        }
+        if (s.deleted_early) existing.deletedCount += 1;
+        if (
+          new Date(s.posted_at).getTime() >
+          new Date(existing.lastPostedAt).getTime()
+        ) {
+          existing.lastPostedAt = s.posted_at;
+          existing.latestText = s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado');
+        }
+      } else {
+        map.set(key, {
+          key,
+          jid: s.contact_jid,
+          name: s.contact_name || getDisplayPhone(s.contact_jid) || 'Contacto',
+          avatar_url: s.avatar_url,
+          items: [s],
+          deletedCount: s.deleted_early ? 1 : 0,
+          lastPostedAt: s.posted_at,
+          latestText: s.text || (s.kind === 'image' ? 'Imagen sin texto' : 'Estado'),
+        });
+      }
+    }
+
+    const groups = Array.from(map.values()).map((g) => ({
+      ...g,
+      items: g.items.sort(
+        (a, b) =>
+          new Date(b.posted_at).getTime() - new Date(a.posted_at).getTime()
+      ),
+    }));
+
+    return groups.sort(
+      (a, b) =>
+        new Date(b.lastPostedAt).getTime() - new Date(a.lastPostedAt).getTime()
+    );
+  }, [statuses]);
+
+  const filteredContacts = useMemo(() => {
+    const q = contactQuery.trim().toLowerCase();
+    return contactGroups.filter((g) => {
+      if (contactFilter === 'deleted' && g.deletedCount === 0) return false;
+      if (!q) return true;
+      return (
+        g.name.toLowerCase().includes(q) ||
+        g.jid.toLowerCase().includes(q) ||
+        g.items.some((item) => item.text.toLowerCase().includes(q))
+      );
+    });
+  }, [contactGroups, contactQuery, contactFilter]);
+
+  useEffect(() => {
+    if (
+      selectedContactKey &&
+      contactGroups.some((g) => g.key === selectedContactKey)
+    ) {
+      return;
+    }
+    setSelectedContactKey(contactGroups[0]?.key ?? null);
+  }, [contactGroups, selectedContactKey]);
+
+  const selectedGroup = useMemo(
+    () => contactGroups.find((g) => g.key === selectedContactKey) ?? null,
+    [contactGroups, selectedContactKey]
+  );
+
+  const visibleItems = useMemo(() => {
+    if (!selectedGroup) return [];
+    return selectedGroup.items.filter((s) => {
+      if (itemFilter === 'image') return s.kind === 'image';
+      if (itemFilter === 'text') return s.kind === 'text';
+      if (itemFilter === 'deleted') return s.deleted_early;
       return true;
     });
-  }, [statuses, filter]);
+  }, [selectedGroup, itemFilter]);
 
   useEffect(() => {
     if (activeIndex === null) return;
@@ -37,62 +140,96 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
       if (e.key === 'Escape') setActiveIndex(null);
       if (e.key === 'ArrowRight') {
         setActiveIndex((prev) =>
-          prev === null ? null : (prev + 1) % filtered.length
+          prev === null || visibleItems.length === 0
+            ? null
+            : (prev + 1) % visibleItems.length
         );
       }
       if (e.key === 'ArrowLeft') {
         setActiveIndex((prev) =>
-          prev === null ? null : (prev - 1 + filtered.length) % filtered.length
+          prev === null || visibleItems.length === 0
+            ? null
+            : (prev - 1 + visibleItems.length) % visibleItems.length
         );
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeIndex, filtered.length]);
+  }, [activeIndex, visibleItems.length]);
 
-  const activeStatus = activeIndex !== null ? filtered[activeIndex] : null;
-  const earlyDeletedCount = statuses.filter((s) => s.deleted_early).length;
+  const activeStatus =
+    activeIndex !== null && visibleItems[activeIndex]
+      ? visibleItems[activeIndex]
+      : null;
+
+  const totalDeletedEarly = statuses.filter((s) => s.deleted_early).length;
 
   return (
-    <div className="flex-1 h-full overflow-y-auto slim-scroll bg-[#f4f7f5] dark:bg-[#0b1110] pb-24 md:pb-10">
-      <div className="max-w-6xl mx-auto px-5 sm:px-8 lg:px-10 py-8">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[#dde5e0] dark:border-[#1f2d29]">
-          <div>
-            <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight">
-              Estados almacenados
+    <div className="flex-1 flex min-w-0 h-full bg-[#f4f7f5] dark:bg-[#0b1110]">
+      {/* Columna izquierda: contactos con estados */}
+      <section
+        aria-label="Contactos con estados"
+        className={`${
+          mobileDetailOpen ? 'hidden md:flex' : 'flex'
+        } flex-col h-full w-full md:w-[332px] lg:w-[356px] shrink-0 bg-white dark:bg-[#111917] border-r border-[#dde5e0] dark:border-[#1f2d29]`}
+      >
+        <div className="px-4 pt-5 pb-3 border-b border-[#eaf0ec] dark:border-[#1b2723]">
+          <div className="flex items-baseline justify-between gap-2">
+            <h1 className="font-display text-xl font-semibold tracking-tight text-[#10201b] dark:text-[#eaf2ef]">
+              Estados
             </h1>
-            <p className="mt-1.5 text-sm text-[#4a5d56] dark:text-[#8ca39b]">
-              {statuses.length} capturas archivadas antes de expirar
-              {earlyDeletedCount > 0
-                ? ` · ${earlyDeletedCount} eliminados anticipadamente por su autor`
-                : ''}
-            </p>
+            <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] shrink-0">
+              {contactGroups.length} contactos
+            </span>
+          </div>
+          <p className="mt-0.5 text-[12px] text-[#5c716a] dark:text-[#849b93] font-mono tabular-nums">
+            {statuses.length} capturas
+            {totalDeletedEarly > 0 ? ` · ${totalDeletedEarly} eliminados` : ''}
+          </p>
+
+          <div className="relative mt-3.5">
+            <Search className="w-4 h-4 text-[#6d827a] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={contactQuery}
+              onChange={(e) => setContactQuery(e.target.value)}
+              placeholder="Buscar contacto o texto..."
+              className="w-full h-9 pl-9 pr-8 rounded-lg bg-[#f3f6f4] dark:bg-[#16211e] border border-transparent focus:border-[#0d7a5f] dark:focus:border-[#2fb892] text-sm text-[#10201b] dark:text-[#eaf2ef] placeholder:text-[#758a82] focus:outline-none transition-colors"
+            />
+            {contactQuery && (
+              <button
+                type="button"
+                onClick={() => setContactQuery('')}
+                aria-label="Limpiar búsqueda"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6d827a] hover:text-[#10201b] dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div
             role="tablist"
-            aria-label="Filtrar estados"
-            className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#e8efeb] dark:bg-[#141f1c] self-start"
+            aria-label="Filtrar contactos"
+            className="mt-3 flex items-center gap-1 p-1 rounded-lg bg-[#f1f5f3] dark:bg-[#15201d]"
           >
             {(
               [
-                ['all', 'Todos'],
-                ['image', 'Imágenes'],
-                ['text', 'Texto'],
-                ['deleted', 'Eliminados'],
-              ] as Array<[StatusFilter, string]>
+                ['all', `Todos (${contactGroups.length})`],
+                [
+                  'deleted',
+                  `Con eliminados (${contactGroups.filter((g) => g.deletedCount > 0).length})`,
+                ],
+              ] as Array<[ContactFilter, string]>
             ).map(([id, label]) => (
               <button
                 key={id}
                 role="tab"
-                aria-selected={filter === id}
+                aria-selected={contactFilter === id}
                 type="button"
-                onClick={() => {
-                  setFilter(id);
-                  setActiveIndex(null);
-                }}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  filter === id
+                onClick={() => setContactFilter(id)}
+                className={`flex-1 py-1.5 px-2 text-[11.5px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  contactFilter === id
                     ? 'bg-white dark:bg-[#21312c] text-[#10201b] dark:text-[#eaf2ef] shadow-xs'
                     : 'text-[#52665f] dark:text-[#89a098] hover:text-[#10201b] dark:hover:text-white'
                 }`}
@@ -103,91 +240,270 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
           </div>
         </div>
 
-        {filtered.length === 0 ? (
-          <div className="py-20 text-center">
-            <p className="text-sm font-medium">No hay estados en esta categoría</p>
-            <p className="mt-1 text-xs text-[#5c716a] dark:text-[#849b93]">
-              Prueba otra pestaña o importa un respaldo que incluya la colección statuses.
+        <div className="flex-1 overflow-y-auto slim-scroll pb-20 md:pb-4">
+          {filteredContacts.length === 0 ? (
+            <div className="px-6 py-14 text-center">
+              <p className="text-sm font-medium text-[#283c36] dark:text-[#c7dad3]">
+                Sin contactos para mostrar
+              </p>
+              <p className="mt-1 text-xs text-[#5c716a] dark:text-[#849b93]">
+                Ajusta el filtro o verifica que la tabla estados contenga registros.
+              </p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-[#eff3f1] dark:divide-[#192420]">
+              {filteredContacts.map((group) => {
+                const selected = group.key === selectedContactKey;
+                return (
+                  <li key={group.key}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedContactKey(group.key);
+                        setItemFilter('all');
+                        setActiveIndex(null);
+                        setMobileDetailOpen(true);
+                      }}
+                      className={`w-full text-left px-4 py-3.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#eaf3ef] dark:bg-[#162823]'
+                          : 'hover:bg-[#f6f9f7] dark:hover:bg-[#15201d]'
+                      }`}
+                    >
+                      <Avatar
+                        name={group.name}
+                        src={group.avatar_url}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span
+                            className={`text-sm font-semibold truncate ${
+                              selected
+                                ? 'text-[#084737] dark:text-[#eaf7f2]'
+                                : 'text-[#10201b] dark:text-[#eaf2ef]'
+                            }`}
+                          >
+                            {group.name}
+                          </span>
+                          <span className="text-[11px] font-mono tabular-nums text-[#637870] dark:text-[#849b93] shrink-0">
+                            {formatShortDate(group.lastPostedAt)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[12.5px] truncate text-[#52665f] dark:text-[#91a8a0]">
+                          {group.latestText}
+                        </p>
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[#637870] dark:text-[#80978f] font-mono tabular-nums">
+                          <span>
+                            {group.items.length}{' '}
+                            {group.items.length === 1 ? 'estado' : 'estados'}
+                          </span>
+                          {group.deletedCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-400">
+                                <Trash2 className="w-3 h-3" />
+                                {group.deletedCount} elim.
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {/* Panel derecho: historial cronológico de estados del contacto */}
+      <section
+        aria-label="Historial de estados del contacto"
+        className={`${
+          mobileDetailOpen ? 'flex' : 'hidden md:flex'
+        } flex-1 flex-col min-w-0 h-full overflow-hidden`}
+      >
+        {!selectedGroup ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <div className="w-12 h-12 rounded-2xl bg-white dark:bg-[#16221e] border border-[#dde5e0] dark:border-[#24342f] flex items-center justify-center text-[#0d7a5f] dark:text-[#44cfab]">
+              <CircleDot className="w-6 h-6" />
+            </div>
+            <h2 className="mt-4 font-display text-xl font-semibold">
+              Selecciona un contacto
+            </h2>
+            <p className="mt-1.5 text-sm text-[#4a5d56] dark:text-[#8ca39b] max-w-sm">
+              Visualiza el historial completo de estados capturados para cada contacto por separado.
             </p>
           </div>
         ) : (
-          <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((status, idx) => (
-              <article
-                key={status.id}
-                className="group rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
-              >
+          <>
+            <header className="px-4 sm:px-6 py-4 bg-white/95 dark:bg-[#111917]/95 backdrop-blur-sm border-b border-[#dde5e0] dark:border-[#1f2d29] flex flex-col lg:flex-row lg:items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveIndex(idx);
-                    setShowJson(false);
-                  }}
-                  className="relative aspect-[4/3] w-full overflow-hidden text-left cursor-pointer"
+                  onClick={() => setMobileDetailOpen(false)}
+                  aria-label="Volver a lista de contactos"
+                  className="md:hidden p-2 -ml-2 rounded-lg text-[#4a5d56] hover:bg-[#f2f6f4] dark:text-[#96ada5] dark:hover:bg-[#182420] cursor-pointer"
                 >
-                  {status.kind === 'image' && status.media_url ? (
-                    <>
-                      <img
-                        src={status.media_url}
-                        alt={status.text}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                      />
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
-                      <p className="absolute bottom-3 left-3.5 right-3.5 text-sm text-white leading-snug line-clamp-2">
-                        {status.text}
-                      </p>
-                    </>
-                  ) : (
-                    <div
-                      style={{ backgroundColor: status.background_hex ?? '#0D5C48' }}
-                      className="w-full h-full p-6 flex items-center justify-center text-center"
-                    >
-                      <p className="font-display text-lg font-medium text-white leading-snug line-clamp-4">
-                        {status.text}
-                      </p>
-                    </div>
-                  )}
+                  <ArrowLeft className="w-5 h-5" />
                 </button>
-
-                <div className="p-4 flex items-start gap-3">
-                  <Avatar
-                    name={status.contact_name}
-                    src={status.avatar_url}
-                    size="sm"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-semibold truncate">
-                        {status.contact_name}
-                      </h3>
-                      <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] shrink-0">
-                        {formatTime(status.posted_at)}
-                      </span>
-                    </div>
-
-                    <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#52665f] dark:text-[#89a098] font-mono tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Eye className="w-3 h-3" />
-                        {status.view_count}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{status.kind === 'image' ? 'Imagen' : 'Texto'}</span>
-                    </div>
-
-                    {status.deleted_early && status.deleted_at && (
-                      <p className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-rose-700 dark:text-rose-400">
-                        <Trash2 className="w-3 h-3 shrink-0" />
-                        <span>Eliminado a las {formatTime(status.deleted_at)}</span>
-                      </p>
-                    )}
-                  </div>
+                <Avatar
+                  name={selectedGroup.name}
+                  src={selectedGroup.avatar_url}
+                  size="md"
+                />
+                <div className="min-w-0">
+                  <h2 className="font-display text-[17px] font-semibold leading-tight text-[#10201b] dark:text-[#eaf2ef] truncate">
+                    {selectedGroup.name}
+                  </h2>
+                  <p className="text-[12px] text-[#5c716a] dark:text-[#849b93] font-mono tabular-nums truncate">
+                    {getDisplayPhone(selectedGroup.jid)} · {selectedGroup.items.length}{' '}
+                    {selectedGroup.items.length === 1 ? 'estado' : 'estados'}
+                    {selectedGroup.deletedCount > 0
+                      ? ` · ${selectedGroup.deletedCount} eliminados antes de expirar`
+                      : ''}
+                  </p>
                 </div>
-              </article>
-            ))}
-          </div>
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Filtrar estados del contacto"
+                className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#edf2ef] dark:bg-[#15201d] self-start lg:self-auto"
+              >
+                {(
+                  [
+                    ['all', 'Todos'],
+                    ['image', 'Imágenes'],
+                    ['text', 'Texto'],
+                    ['deleted', 'Eliminados'],
+                  ] as Array<[ItemFilter, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    role="tab"
+                    aria-selected={itemFilter === id}
+                    type="button"
+                    onClick={() => {
+                      setItemFilter(id);
+                      setActiveIndex(null);
+                    }}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      itemFilter === id
+                        ? 'bg-white dark:bg-[#21312c] text-[#10201b] dark:text-[#eaf2ef] shadow-xs'
+                        : 'text-[#52665f] dark:text-[#89a098] hover:text-[#10201b] dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </header>
+
+            <div className="flex-1 overflow-y-auto slim-scroll px-5 sm:px-7 py-6 pb-24 md:pb-8">
+              {visibleItems.length === 0 ? (
+                <div className="py-16 text-center">
+                  <p className="text-sm font-medium">
+                    No hay estados en este filtro
+                  </p>
+                  <p className="mt-1 text-xs text-[#5c716a] dark:text-[#849b93]">
+                    Selecciona &quot;Todos&quot; para ver todo el historial de{' '}
+                    {selectedGroup.name}.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5 max-w-5xl">
+                  {visibleItems.map((status, idx) => (
+                    <article
+                      key={status.id}
+                      className="group rounded-2xl overflow-hidden bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveIndex(idx);
+                          setShowJson(false);
+                        }}
+                        className="relative aspect-[4/3] w-full overflow-hidden text-left cursor-pointer"
+                      >
+                        {status.kind === 'image' && status.media_url ? (
+                          <>
+                            <img
+                              src={status.media_url}
+                              alt={status.text || status.contact_name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                            />
+                            {status.text && (
+                              <>
+                                <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                                <p className="absolute bottom-3 left-3.5 right-3.5 text-sm text-white leading-snug line-clamp-2">
+                                  {status.text}
+                                </p>
+                              </>
+                            )}
+                          </>
+                        ) : status.kind === 'image' && !status.media_url ? (
+                          <div className="w-full h-full bg-[#e9efec] dark:bg-[#16211e] p-5 flex flex-col items-center justify-center text-center text-[#4f645c] dark:text-[#8ba29a]">
+                            <span className="text-xs font-mono truncate max-w-full">
+                              {status.storage_path.split(/[\\/]/).pop()}
+                            </span>
+                            {status.text && (
+                              <p className="mt-2 text-xs text-[#263a33] dark:text-[#d5e5df] line-clamp-3">
+                                {status.text}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div
+                            style={{
+                              backgroundColor: status.background_hex ?? '#0D5C48',
+                            }}
+                            className="w-full h-full p-6 flex items-center justify-center text-center"
+                          >
+                            <p className="font-display text-lg font-medium text-white leading-snug line-clamp-4">
+                              {status.text || 'Estado sin texto'}
+                            </p>
+                          </div>
+                        )}
+                      </button>
+
+                      <div className="p-4 flex-1 flex flex-col justify-between gap-2">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-mono tabular-nums text-[#20332d] dark:text-[#d6e6e0]">
+                            {formatDateTime(status.posted_at)}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#5c716a] dark:text-[#849b93] shrink-0">
+                            {status.kind === 'image' ? 'Multimedia' : 'Texto'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#52665f] dark:text-[#89a098]">
+                          <span className="inline-flex items-center gap-1">
+                            <Eye className="w-3 h-3" />
+                            {status.view_count} vistas
+                          </span>
+                          {status.deleted_early && (
+                            <span className="inline-flex items-center gap-1 font-sans font-medium text-rose-700 dark:text-rose-400">
+                              <Trash2 className="w-3 h-3 shrink-0" />
+                              Eliminado{' '}
+                              {status.deleted_at
+                                ? formatTime(status.deleted_at)
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
         )}
-      </div>
+      </section>
 
       {/* Modal visor de estado */}
       {activeStatus && activeIndex !== null && (
@@ -214,7 +530,8 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
                     {activeStatus.contact_name}
                   </p>
                   <p className="text-[11px] font-mono tabular-nums text-white/65">
-                    Publicado {formatDateTime(activeStatus.posted_at)}
+                    {activeIndex + 1} / {visibleItems.length} · Publicado{' '}
+                    {formatDateTime(activeStatus.posted_at)}
                   </p>
                 </div>
               </div>
@@ -246,28 +563,31 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
                 {activeStatus.kind === 'image' && activeStatus.media_url ? (
                   <img
                     src={activeStatus.media_url}
-                    alt={activeStatus.text}
+                    alt={activeStatus.text || activeStatus.contact_name}
                     referrerPolicy="no-referrer"
                     className="w-full max-h-[58vh] object-contain bg-black"
                   />
                 ) : (
                   <div
-                    style={{ backgroundColor: activeStatus.background_hex ?? '#0D5C48' }}
+                    style={{
+                      backgroundColor: activeStatus.background_hex ?? '#0D5C48',
+                    }}
                     className="h-[340px] px-10 flex items-center justify-center text-center"
                   >
                     <p className="font-display text-2xl font-medium leading-snug">
-                      {activeStatus.text}
+                      {activeStatus.text || 'Sin vista previa disponible'}
                     </p>
                   </div>
                 )}
 
-                {filtered.length > 1 && (
+                {visibleItems.length > 1 && (
                   <>
                     <button
                       type="button"
                       onClick={() =>
                         setActiveIndex(
-                          (activeIndex - 1 + filtered.length) % filtered.length
+                          (activeIndex - 1 + visibleItems.length) %
+                            visibleItems.length
                         )
                       }
                       aria-label="Estado anterior"
@@ -278,7 +598,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
                     <button
                       type="button"
                       onClick={() =>
-                        setActiveIndex((activeIndex + 1) % filtered.length)
+                        setActiveIndex((activeIndex + 1) % visibleItems.length)
                       }
                       aria-label="Siguiente estado"
                       className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/55 hover:bg-black/80 cursor-pointer"
@@ -291,7 +611,7 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
             )}
 
             <div className="px-5 py-4 border-t border-white/10 space-y-2">
-              {activeStatus.kind === 'image' && (
+              {activeStatus.kind === 'image' && activeStatus.text && (
                 <p className="text-sm text-white/90">{activeStatus.text}</p>
               )}
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono tabular-nums text-white/65">
@@ -305,7 +625,8 @@ export const StatusesView: React.FC<StatusesViewProps> = ({ statuses }) => {
               {activeStatus.deleted_early && activeStatus.deleted_at && (
                 <p className="text-xs text-rose-300 inline-flex items-center gap-1.5">
                   <Trash2 className="w-3.5 h-3.5" />
-                  El autor eliminó este estado antes de expirar ({formatDateTime(activeStatus.deleted_at)}).
+                  El autor eliminó este estado antes de expirar (
+                  {formatDateTime(activeStatus.deleted_at)}).
                 </p>
               )}
             </div>

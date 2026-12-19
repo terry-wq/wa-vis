@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   FilePenLine,
+  History,
   Search,
   Trash2,
   X,
@@ -20,6 +21,8 @@ interface ChatListPaneProps {
   filter: ChatFilter;
   onFilterChange: (f: ChatFilter) => void;
   sourceLabel: string;
+  auditCount?: number;
+  onOpenAudit?: () => void;
   onOpenSourceConfig?: () => void;
 }
 
@@ -33,16 +36,28 @@ const FILTERS: Array<{ id: ChatFilter; label: string }> = [
 function getLastPreview(chat: ArchiveChat): string {
   const last = chat.messages[chat.messages.length - 1];
   if (!last) return 'Sin mensajes almacenados';
+  const prefix = last.from_me
+    ? 'Tú: '
+    : chat.is_group && last.sender_name
+    ? `${last.sender_name}: `
+    : '';
+
   if (last.is_deleted) {
     return last.revocation?.preserved_text
-      ? `Eliminado: ${last.revocation.preserved_text}`
-      : 'Mensaje eliminado (preservado)';
+      ? `${prefix}Eliminado: ${last.revocation.preserved_text}`
+      : `${prefix}Mensaje eliminado (preservado)`;
   }
-  if (last.kind === 'image') return `Foto · ${last.media?.caption ?? last.media?.filename ?? 'Imagen'}`;
-  if (last.kind === 'audio') return 'Nota de voz';
-  if (last.kind === 'document') return `Documento · ${last.media?.filename ?? 'Archivo'}`;
-  if (last.kind === 'location') return `Ubicación · ${last.location?.label ?? 'Coordenadas'}`;
-  return last.text || 'Mensaje sin texto';
+  if (last.kind === 'image') {
+    return `${prefix}Foto · ${last.media?.caption ?? last.media?.filename ?? 'Imagen'}`;
+  }
+  if (last.kind === 'audio') return `${prefix}Nota de voz`;
+  if (last.kind === 'document') {
+    return `${prefix}Documento · ${last.media?.filename ?? 'Archivo'}`;
+  }
+  if (last.kind === 'location') {
+    return `${prefix}Ubicación · ${last.location?.label ?? 'Coordenadas'}`;
+  }
+  return `${prefix}${last.text || 'Mensaje sin texto'}`;
 }
 
 function getTimeLabel(iso: string): string {
@@ -63,6 +78,8 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
   filter,
   onFilterChange,
   sourceLabel,
+  auditCount = 0,
+  onOpenAudit,
   onOpenSourceConfig,
 }) => {
   return (
@@ -72,13 +89,26 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
     >
       {/* Cabecera */}
       <div className="px-4 pt-5 pb-3 border-b border-[#eaf0ec] dark:border-[#1b2723]">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <h1 className="font-display text-xl font-semibold tracking-tight text-[#10201b] dark:text-[#eaf2ef]">
-            Conversaciones
+            Chats
           </h1>
-          <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] shrink-0">
-            {chats.length} chats
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenAudit && auditCount > 0 && (
+              <button
+                type="button"
+                onClick={onOpenAudit}
+                title="Ver resumen global de ediciones y eliminaciones"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[#0a5e49] dark:text-[#5ad6b2] bg-[#e9f4f0] dark:bg-[#152e27] hover:bg-[#dceee7] dark:hover:bg-[#1b3a31] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <History className="w-3 h-3" />
+                <span>Cambios ({auditCount})</span>
+              </button>
+            )}
+            <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
+              {chats.length}
+            </span>
+          </div>
         </div>
         {onOpenSourceConfig ? (
           <button
