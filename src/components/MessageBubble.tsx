@@ -222,7 +222,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>
                 Eliminado para todos
-                {message.revocation ? ` · ${formatTime(message.revocation.revoked_at)}` : ''}
+                {message.revocation?.revoked_at
+                  ? ` · ${formatTime(message.revocation.revoked_at)}`
+                  : ''}
               </span>
             </div>
             <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">
@@ -231,8 +233,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
             </p>
             {message.revocation && (
               <p className="text-[11px] font-mono tabular-nums text-rose-800/75 dark:text-rose-300/80">
-                Contenido preservado por el archivo · Revocado el{' '}
-                {formatDateTime(message.revocation.revoked_at)}
+                {message.revocation.revoked_at
+                  ? `Contenido preservado por el archivo · Revocado el ${formatDateTime(message.revocation.revoked_at)}`
+                  : `Contenido preservado por el archivo · Enviado el ${formatDateTime(message.timestamp)}`}
               </p>
             )}
           </div>
@@ -594,7 +597,9 @@ export const MessageBubble: React.FC<MessageBubbleProps> = ({
           <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#8ca39b] shrink-0">
             {message.is_edited && !hasMultipleVersions && <span>editado ·</span>}
             <span>{formatTime(message.timestamp)}</span>
-            {message.from_me && <ReceiptIcon state={message.receipts.state} />}
+            {message.from_me && message.receipts?.state !== 'unknown' && (
+              <ReceiptIcon state={message.receipts.state} />
+            )}
           </div>
         </div>
       </div>

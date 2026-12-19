@@ -390,7 +390,9 @@ export const AuditView: React.FC<AuditViewProps> = ({
 
                     <div className="flex items-center gap-3 shrink-0">
                       <span className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
-                        {formatDateTime(ev.timestamp)}
+                        {ev.type === 'deleted' && !ev.message.revocation?.revoked_at
+                          ? `Enviado ${formatDateTime(ev.original_timestamp)}`
+                          : formatDateTime(ev.timestamp)}
                       </span>
                       <button
                         type="button"

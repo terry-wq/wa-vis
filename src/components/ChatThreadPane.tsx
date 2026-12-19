@@ -34,6 +34,7 @@ interface ChatThreadPaneProps {
   onBackMobile: () => void;
   onHighlightMessage: (messageId: string | null) => void;
   onOpenImage: (url: string, caption: string) => void;
+  onLoadedMessagesChange?: (messages: ArchiveMessage[]) => void;
 }
 
 const MESSAGES_PAGE_SIZE = 35;
@@ -49,6 +50,7 @@ export const ChatThreadPane: React.FC<ChatThreadPaneProps> = ({
   onBackMobile,
   onHighlightMessage,
   onOpenImage,
+  onLoadedMessagesChange,
 }) => {
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadQuery, setThreadQuery] = useState('');
@@ -170,6 +172,10 @@ export const ChatThreadPane: React.FC<ChatThreadPaneProps> = ({
     const start = Math.max(0, localFilteredAll.length - localVisibleCount);
     return localFilteredAll.slice(start);
   }, [serverPaged, serverMessages, localFilteredAll, localVisibleCount]);
+
+  useEffect(() => {
+    onLoadedMessagesChange?.(visibleMessages);
+  }, [visibleMessages, onLoadedMessagesChange]);
 
   const totalCount = serverPaged ? serverTotal : localFilteredAll.length;
   const hasMoreOlder = serverPaged

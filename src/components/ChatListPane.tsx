@@ -11,6 +11,7 @@ import { ArchiveChat } from '../types/archive';
 import { formatShortDate, formatTime } from '../utils/formatters';
 import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
+import { ReceiptIcon } from './ReceiptIcon';
 
 export type ChatFilter = 'all' | 'edited' | 'deleted' | 'groups';
 
@@ -55,8 +56,17 @@ function getLastPreview(chat: ArchiveChat): string {
       ? `${prefix}Eliminado: ${last.revocation.preserved_text}`
       : `${prefix}Mensaje eliminado (preservado)`;
   }
+  if (last.kind === 'video') {
+    return `${prefix}Video · ${last.media?.caption ?? last.media?.filename ?? 'Video'}`;
+  }
   if (last.kind === 'image') {
     return `${prefix}Foto · ${last.media?.caption ?? last.media?.filename ?? 'Imagen'}`;
+  }
+  if (last.kind === 'sticker') {
+    return `${prefix}Sticker`;
+  }
+  if (last.kind === 'view_once') {
+    return `${prefix}Ver una sola vez`;
   }
   if (last.kind === 'audio') return `${prefix}Nota de voz`;
   if (last.kind === 'document') {
@@ -284,13 +294,21 @@ export const ChatListPane: React.FC<ChatListPaneProps> = ({
                         </div>
 
                         <p
-                          className={`mt-1 text-[12.5px] truncate ${
+                          className={`mt-1 text-[12.5px] flex items-center gap-1 min-w-0 ${
                             lastMsg?.is_deleted
                               ? 'text-rose-700/85 dark:text-rose-300/85 italic'
                               : 'text-[#52665f] dark:text-[#91a8a0]'
                           }`}
                         >
-                          {getLastPreview(chat)}
+                          {lastMsg?.from_me &&
+                            lastMsg.receipts?.state &&
+                            lastMsg.receipts.state !== 'unknown' && (
+                              <ReceiptIcon
+                                state={lastMsg.receipts.state}
+                                className="shrink-0"
+                              />
+                            )}
+                          <span className="truncate">{getLastPreview(chat)}</span>
                         </p>
 
                         {/* Metadata limpia sin pills */}

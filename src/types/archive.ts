@@ -9,7 +9,7 @@ export type MessageKind =
   | 'view_once'
   | 'system';
 
-export type ReceiptState = 'sent' | 'delivered' | 'read';
+export type ReceiptState = 'sent' | 'delivered' | 'read' | 'unknown';
 
 export interface MessageVersion {
   version: number;
@@ -19,7 +19,7 @@ export interface MessageVersion {
 }
 
 export interface MessageRevocation {
-  revoked_at: string;
+  revoked_at?: string;
   revoked_by_jid: string;
   revoked_by_name: string;
   scope: 'everyone' | 'sender';
@@ -56,6 +56,7 @@ export interface MessageLocation {
 
 export interface ReceiptLog {
   state: ReceiptState;
+  tracked?: boolean;
   sent_at: string;
   delivered_at?: string;
   read_at?: string;
@@ -85,13 +86,14 @@ export interface ArchiveMessage {
   is_deleted?: boolean;
   revocation?: MessageRevocation;
   forwarded?: boolean;
+  raw_tipo?: string;
   storage_source: string;
 }
 
 export interface ArchiveParticipant {
   jid: string;
   name: string;
-  role: 'admin' | 'member';
+  role?: 'admin' | 'member';
   phone?: string;
   avatar_url?: string;
 }
@@ -130,7 +132,10 @@ export interface ArchivedStatus {
   captured_at: string;
   deleted_early: boolean;
   deleted_at?: string;
-  view_count: number;
+  view_count?: number;
+  fecha_local?: string;
+  raw_tipo?: string;
+  size_bytes?: number;
   storage_path: string;
 }
 

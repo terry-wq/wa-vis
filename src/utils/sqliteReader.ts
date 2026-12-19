@@ -273,11 +273,89 @@ function mapWaAppTipo(rawType: unknown, mediaPath: string, isViewOnce: boolean):
   return 'text';
 }
 
+function toIsoOptional(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num <= 0) return undefined;
+      const ms = num < 1e12 ? num * 1000 : num;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    const isoAttempt = trimmed.includes(' ') && !trimmed.includes('T')
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const d = new Date(isoAttempt);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  return undefined;
+}
+
 function inferReceipt(raw: unknown): ReceiptState {
-  const s = String(raw ?? '').toLowerCase();
-  if (s === 'read' || s === 'played' || s === '3' || s === '4' || s === '13') return 'read';
-  if (s === 'delivered' || s === '2' || s === '5') return 'delivered';
-  return 'read';
+  if (raw === null || raw === undefined || String(raw).trim() === '') return 'unknown';
+  const s = String(raw).trim().toLowerCase();
+  if (['read', 'played', 'leido', 'leído', 'visto', '3', '4', '13'].includes(s)) return 'read';
+  if (['delivered', 'entregado', 'recibido', '2', '5'].includes(s)) return 'delivered';
+  if (['sent', 'enviado', 'server_ack', '1'].includes(s)) return 'sent';
+  return 'unknown';
+}
+
+function extractRealReceipts(row: Record<string, unknown>, sentAt: string) {
+  const deliveredAt =
+    toIsoOptional(row.delivered_at) ??
+    toIsoOptional(row.entregado_en) ??
+    toIsoOptional(row.fecha_entrega);
+  const readAt =
+    toIsoOptional(row.read_at) ??
+    toIsoOptional(row.leido_en) ??
+    toIsoOptional(row.fecha_lectura);
+  const rawState =
+    row.receipt_status ??
+    row.estado_entrega ??
+    row.estado_lectura ??
+    row.ack ??
+    row.estado_mensaje ??
+    row.estado ??
+    row.status;
+  let state: ReceiptState = inferReceipt(rawState);
+  if (readAt) state = 'read';
+  else if (deliveredAt && state === 'unknown') state = 'delivered';
+  return {
+    state,
+    tracked: state !== 'unknown' || Boolean(deliveredAt || readAt),
+    sent_at: sentAt,
+    delivered_at: deliveredAt,
+    read_at: readAt,
+  };
+}
+
+function extractRealRevocationAt(row: Record<string, unknown>): string | undefined {
+  return (
+    toIsoOptional(row.revoked_at) ??
+    toIsoOptional(row.deleted_at) ??
+    toIsoOptional(row.eliminado_en) ??
+    toIsoOptional(row.fecha_eliminacion) ??
+    toIsoOptional(row.timestamp_eliminacion)
+  );
+}
+
+function extractRealViewCount(row: Record<string, unknown>): number | undefined {
+  for (const key of ['view_count', 'vistas', 'views', 'numero_vistas']) {
+    if (key in row && row[key] !== null && row[key] !== undefined && row[key] !== '') {
+      const n = Number(row[key]);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return undefined;
 }
 
 function detectWaAppFromMe(row: Record<string, unknown>): boolean {
@@ -579,6 +657,7 @@ export async function buildArchiveFromNativeWaApp(
         from_me: fromMe,
         timestamp,
         kind,
+        raw_tipo: String(r.tipo ?? '').trim() || undefined,
         text: isDeleted ? '' : contenido,
         is_view_once: isViewOnce,
         edit_count: editCount,
@@ -592,18 +671,13 @@ export async function buildArchiveFromNativeWaApp(
               storage_path: rawPath,
             }
           : undefined,
-        receipts: {
-          state: 'read',
-          sent_at: timestamp,
-          delivered_at: timestamp,
-          read_at: timestamp,
-        },
+        receipts: extractRealReceipts(r, timestamp),
         is_edited: isEdited,
         versions: versions.length > 1 ? versions : undefined,
         is_deleted: isDeleted,
         revocation: isDeleted
           ? {
-              revoked_at: timestamp,
+              revoked_at: extractRealRevocationAt(r),
               revoked_by_jid: senderJid,
               revoked_by_name: fromMe ? 'Tú' : senderName,
               scope: 'everyone',
@@ -629,15 +703,15 @@ export async function buildArchiveFromNativeWaApp(
             ? members.map((m) => ({
                 jid: m.jid,
                 name: m.nombre,
-                role: 'member' as const,
                 phone: m.telefono || undefined,
                 avatar_url: m.avatar_url,
               }))
+            : isGroup
+            ? []
             : [
                 {
                   jid: chatId,
                   name: chatName,
-                  role: isGroup ? ('admin' as const) : ('member' as const),
                   phone: contactPhone,
                   avatar_url:
                     avatarByKeyOrJid.get(chatId) ??
@@ -714,8 +788,10 @@ export async function buildArchiveFromNativeWaApp(
           expires_at: expiresAt,
           captured_at: postedAt,
           deleted_early: deletedEarly,
-          deleted_at: deletedEarly ? postedAt : undefined,
-          view_count: 0,
+          deleted_at: deletedEarly ? extractRealRevocationAt(r) : undefined,
+          view_count: extractRealViewCount(r),
+          fecha_local: String(r.fecha_local ?? '') || undefined,
+          raw_tipo: rawTipo || undefined,
           storage_path: rawPath || `${dbFilename} → estados`,
         });
       }
@@ -942,7 +1018,7 @@ export async function buildArchiveFromSqlite(
 
       const receiptState = mapping.msgStatusCol
         ? inferReceipt(row[mapping.msgStatusCol])
-        : 'read';
+        : 'unknown';
 
       const msg: ArchiveMessage = {
         id,
@@ -965,16 +1041,17 @@ export async function buildArchiveFromSqlite(
           : undefined,
         receipts: {
           state: receiptState,
+          tracked: receiptState !== 'unknown',
           sent_at: timestamp,
-          delivered_at: receiptState !== 'sent' ? timestamp : undefined,
-          read_at: receiptState === 'read' ? timestamp : undefined,
+          delivered_at: undefined,
+          read_at: undefined,
         },
         is_edited: isEdited,
         versions: versions.length > 1 ? versions : undefined,
         is_deleted: isDeleted,
         revocation: isDeleted
           ? {
-              revoked_at: timestamp,
+              revoked_at: extractRealRevocationAt(row),
               revoked_by_jid: senderRaw || chatId,
               revoked_by_name: senderName,
               scope: 'everyone',
@@ -1051,8 +1128,8 @@ export async function buildArchiveFromSqlite(
           expires_at: expiresAt,
           captured_at: postedAt,
           deleted_early: deletedEarly,
-          deleted_at: deletedEarly ? postedAt : undefined,
-          view_count: 0,
+          deleted_at: deletedEarly ? extractRealRevocationAt(r) : undefined,
+          view_count: extractRealViewCount(r),
           storage_path: rawMedia || `${dbFilename} → ${mapping.statusesTable}`,
         });
       });

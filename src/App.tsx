@@ -117,6 +117,7 @@ export default function App() {
   const [selectedMessage, setSelectedMessage] = useState<ArchiveMessage | null>(
     null
   );
+  const [loadedChatMessages, setLoadedChatMessages] = useState<ArchiveMessage[]>([]);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(
     null
   );
@@ -433,6 +434,7 @@ export default function App() {
   const handleSelectChat = (chatId: string) => {
     setSelectedChatId(chatId);
     setSelectedMessage(null);
+    setLoadedChatMessages([]);
     setInspectorOpen(false);
     setHighlightedMessageId(null);
     setMobileThreadOpen(true);
@@ -604,6 +606,7 @@ export default function App() {
                   onOpenImage={(url, caption) =>
                     setLightboxImage({ url, caption })
                   }
+                  onLoadedMessagesChange={setLoadedChatMessages}
                 />
               ) : (
                 <div className="flex-1 flex flex-col items-center justify-center p-8 text-center chat-canvas-pattern">
@@ -623,6 +626,7 @@ export default function App() {
             {inspectorOpen && selectedChat && (
               <InspectorPane
                 chat={selectedChat}
+                loadedMessages={loadedChatMessages}
                 selectedMessage={selectedMessage}
                 onClose={() => setInspectorOpen(false)}
                 onClearMessage={() => setSelectedMessage(null)}

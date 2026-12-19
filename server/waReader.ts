@@ -198,23 +198,43 @@ function normalizeRutaToMediaRel(rawPath: string): string | null {
   return path.posix.basename(slashPath);
 }
 
-function buildSignedUrlFromDbPath(rawPath: string): string | undefined {
+function resolveMediaFromDbPath(rawPath: string): { url?: string; sizeBytes: number } {
   const rel = normalizeRutaToMediaRel(rawPath);
-  if (!rel) return undefined;
+  if (!rel) return { sizeBytes: 0 };
 
   const dataDir = resolveConfiguredDataDir();
   const mediaBase = path.resolve(dataDir, 'media');
   const direct = tryConfinedMediaFile(mediaBase, rel);
-  if (direct) return createSignedMediaUrl(direct.rel);
+  if (direct) {
+    let sizeBytes = 0;
+    try {
+      sizeBytes = fs.statSync(direct.abs).size;
+    } catch {
+      sizeBytes = 0;
+    }
+    return { url: createSignedMediaUrl(direct.rel), sizeBytes };
+  }
 
   const baseName = path.posix.basename(rel);
   for (const sub of MEDIA_SUBFOLDERS) {
     const cand = sub ? path.posix.join(sub, baseName) : baseName;
     const found = tryConfinedMediaFile(mediaBase, cand);
-    if (found) return createSignedMediaUrl(found.rel);
+    if (found) {
+      let sizeBytes = 0;
+      try {
+        sizeBytes = fs.statSync(found.abs).size;
+      } catch {
+        sizeBytes = 0;
+      }
+      return { url: createSignedMediaUrl(found.rel), sizeBytes };
+    }
   }
 
-  return undefined;
+  return { sizeBytes: 0 };
+}
+
+function buildSignedUrlFromDbPath(rawPath: string): string | undefined {
+  return resolveMediaFromDbPath(rawPath).url;
 }
 
 function openReadOnlyDb(dbPath: string): DatabaseSync {
@@ -260,6 +280,145 @@ function toIso(value: unknown): string {
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
   return new Date().toISOString();
+}
+
+function toIsoOptional(value: unknown): string | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    const ms = value < 1e12 ? value * 1000 : value;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (!Number.isFinite(num) || num <= 0) return undefined;
+      const ms = num < 1e12 ? num * 1000 : num;
+      const d = new Date(ms);
+      return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+    }
+    const iso = trimmed.includes(' ') && !trimmed.includes('T')
+      ? trimmed.replace(' ', 'T')
+      : trimmed;
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  return undefined;
+}
+
+function parseBoolOpt(value: unknown): boolean | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value > 0;
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase();
+    if (['1', 'true', 'yes', 'si', 'sí'].includes(lower)) return true;
+    if (['0', 'false', 'no'].includes(lower)) return false;
+  }
+  return undefined;
+}
+
+function extractRealReceipts(
+  row: Record<string, unknown>,
+  sentAt: string
+): {
+  state: 'sent' | 'delivered' | 'read' | 'unknown';
+  tracked: boolean;
+  sent_at: string;
+  delivered_at?: string;
+  read_at?: string;
+} {
+  const deliveredAt =
+    toIsoOptional(row.delivered_at) ??
+    toIsoOptional(row.entregado_en) ??
+    toIsoOptional(row.fecha_entrega) ??
+    toIsoOptional(row.timestamp_entrega);
+  const readAt =
+    toIsoOptional(row.read_at) ??
+    toIsoOptional(row.leido_en) ??
+    toIsoOptional(row.fecha_lectura) ??
+    toIsoOptional(row.timestamp_lectura);
+
+  const readFlag = parseBoolOpt(row.leido ?? row.is_read ?? row.read);
+  const deliveredFlag = parseBoolOpt(row.entregado ?? row.is_delivered ?? row.delivered);
+
+  const rawStatus =
+    row.receipt_status ??
+    row.estado_entrega ??
+    row.estado_lectura ??
+    row.ack ??
+    row.estado_mensaje ??
+    row.estado ??
+    row.status;
+
+  let state: 'sent' | 'delivered' | 'read' | 'unknown' = 'unknown';
+
+  if (readAt || readFlag === true) {
+    state = 'read';
+  } else if (deliveredAt || deliveredFlag === true) {
+    state = 'delivered';
+  } else if (rawStatus !== null && rawStatus !== undefined && String(rawStatus).trim() !== '') {
+    const s = String(rawStatus).trim().toLowerCase();
+    if (['read', 'played', 'leido', 'leído', 'visto', '3', '4', '13'].includes(s)) {
+      state = 'read';
+    } else if (['delivered', 'entregado', 'recibido', '2', '5'].includes(s)) {
+      state = 'delivered';
+    } else if (['sent', 'enviado', 'server_ack', '1'].includes(s)) {
+      state = 'sent';
+    }
+  } else if (readFlag === false || deliveredFlag === false) {
+    state = 'sent';
+  }
+
+  return {
+    state,
+    tracked: state !== 'unknown' || Boolean(deliveredAt || readAt),
+    sent_at: sentAt,
+    delivered_at: deliveredAt,
+    read_at: readAt,
+  };
+}
+
+function extractRealRevocationAt(row: Record<string, unknown>): string | undefined {
+  return (
+    toIsoOptional(row.revoked_at) ??
+    toIsoOptional(row.deleted_at) ??
+    toIsoOptional(row.eliminado_en) ??
+    toIsoOptional(row.fecha_eliminacion) ??
+    toIsoOptional(row.timestamp_eliminacion)
+  );
+}
+
+function extractRealViewCount(row: Record<string, unknown>): number | undefined {
+  for (const key of ['view_count', 'vistas', 'views', 'numero_vistas']) {
+    if (key in row && row[key] !== null && row[key] !== undefined && row[key] !== '') {
+      const n = Number(row[key]);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+  }
+  return undefined;
+}
+
+function extractRealSizeBytes(row: Record<string, unknown>, diskSize: number): number {
+  if (diskSize > 0) return diskSize;
+  for (const key of ['size_bytes', 'tamano_bytes', 'tamano', 'file_size', 'size']) {
+    if (key in row && row[key] !== null && row[key] !== undefined && row[key] !== '') {
+      const n = Number(row[key]);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return 0;
+}
+
+function extractQuotedMessageId(row: Record<string, unknown>): string | undefined {
+  for (const key of ['quoted_message_id', 'quoted_id', 'reply_to_id', 'respuesta_a', 'mensaje_citado_id']) {
+    const val = String(row[key] ?? '').trim();
+    if (val) return val;
+  }
+  return undefined;
 }
 
 function isVideoPathOrType(rawType: unknown, rawPath: string): boolean {
@@ -612,8 +771,9 @@ export function readWaAppArchiveFromEnv(): {
         Number(r.es_view_once ?? 0) > 0 ||
         String(r.tipo ?? '').toLowerCase() === 'view_once';
       const rawPath = String(r.ruta_archivo ?? '').trim();
-      const kind = mapWaAppTipo(r.tipo, rawPath, isViewOnce);
-      const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+      const rawTipo = String(r.tipo ?? '').trim();
+      const kind = mapWaAppTipo(rawTipo, rawPath, isViewOnce);
+      const resolvedMedia = rawPath ? resolveMediaFromDbPath(rawPath) : { sizeBytes: 0 };
       const filename = rawPath ? path.posix.basename(rawPath.replace(/\\/g, '/')) : '';
 
       const timestamp = toIso(r.timestamp ?? r.fecha_local);
@@ -623,6 +783,9 @@ export function readWaAppArchiveFromEnv(): {
       const isDeleted = Number(r.eliminado ?? 0) > 0;
       const editHistory = editsByMsgId.get(id) ?? [];
       const isEdited = editCount > 0 || editHistory.length > 0;
+      const receipts = extractRealReceipts(r, timestamp);
+      const revokedAt = isDeleted ? extractRealRevocationAt(r) : undefined;
+      const quotedId = extractQuotedMessageId(r);
 
       const versions: Array<Record<string, unknown>> = [];
       if (editHistory.length > 0) {
@@ -667,31 +830,28 @@ export function readWaAppArchiveFromEnv(): {
         from_me: fromMe,
         timestamp,
         kind,
+        raw_tipo: rawTipo || undefined,
         text: isDeleted ? '' : contenido,
+        quoted_message_id: quotedId,
         is_view_once: isViewOnce,
         edit_count: editCount,
         media: rawPath
           ? {
-              url: mediaUrl,
+              url: resolvedMedia.url,
               filename: filename || 'archivo',
               mime_type: guessMime(filename, kind),
-              size_bytes: 0,
+              size_bytes: extractRealSizeBytes(r, resolvedMedia.sizeBytes),
               caption: contenido || undefined,
               storage_path: rawPath,
             }
           : undefined,
-        receipts: {
-          state: 'read',
-          sent_at: timestamp,
-          delivered_at: timestamp,
-          read_at: timestamp,
-        },
+        receipts,
         is_edited: isEdited,
         versions: versions.length > 1 ? versions : undefined,
         is_deleted: isDeleted,
         revocation: isDeleted
           ? {
-              revoked_at: timestamp,
+              revoked_at: revokedAt,
               revoked_by_jid: senderJid,
               revoked_by_name: fromMe ? 'Tú' : senderName,
               scope: 'everyone',
@@ -721,15 +881,15 @@ export function readWaAppArchiveFromEnv(): {
             ? members.map((m) => ({
                 jid: String(m.jid),
                 name: String(m.nombre),
-                role: 'member',
                 phone: m.telefono ? String(m.telefono) : undefined,
                 avatar_url: m.avatar_url ? String(m.avatar_url) : undefined,
               }))
+            : isGroup
+            ? []
             : [
                 {
-                  jid: isGroup ? chatId : chatId,
+                  jid: chatId,
                   name: chatName,
-                  role: isGroup ? 'admin' : 'member',
                   phone: contactPhone,
                   avatar_url:
                     avatarByKeyOrJid.get(chatId) ??
@@ -768,7 +928,8 @@ export function readWaAppArchiveFromEnv(): {
 
       for (const r of sRows) {
         const rawPath = String(r.ruta_archivo ?? '').trim();
-        const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+        const rawTipo = String(r.tipo ?? '').trim();
+        const resolvedMedia = rawPath ? resolveMediaFromDbPath(rawPath) : { sizeBytes: 0 };
         const postedAt = toIso(r.timestamp ?? r.fecha_local);
         const expiresAt = new Date(
           new Date(postedAt).getTime() + 24 * 3600 * 1000
@@ -779,11 +940,13 @@ export function readWaAppArchiveFromEnv(): {
           String(r.telefono ?? '').trim() ||
           remitenteJid;
         const deletedEarly = Number(r.eliminado ?? 0) > 0;
-        const isVid = isVideoPathOrType(r.tipo, rawPath);
+        const deletedAt = deletedEarly ? extractRealRevocationAt(r) : undefined;
+        const viewCount = extractRealViewCount(r);
+        const isVid = isVideoPathOrType(rawTipo, rawPath);
         const isImg =
           !isVid &&
           (rawPath !== '' ||
-            ['imagen', 'image'].includes(String(r.tipo ?? '').toLowerCase()));
+            ['imagen', 'image'].includes(rawTipo.toLowerCase()));
 
         const statusBare = remitenteJid.split('@')[0].split(':')[0];
         const statusDigits = String(r.telefono ?? '').replace(/\D/g, '');
@@ -798,15 +961,18 @@ export function readWaAppArchiveFromEnv(): {
           contact_name: contactName,
           avatar_url: statusAvatar,
           kind: isVid ? 'video' : isImg ? 'image' : 'text',
-          media_url: mediaUrl,
+          media_url: resolvedMedia.url,
           text: String(r.contenido ?? ''),
           background_hex: '#0D5C48',
           posted_at: postedAt,
           expires_at: expiresAt,
           captured_at: postedAt,
           deleted_early: deletedEarly,
-          deleted_at: deletedEarly ? postedAt : undefined,
-          view_count: 0,
+          deleted_at: deletedAt,
+          view_count: viewCount,
+          fecha_local: String(r.fecha_local ?? '') || undefined,
+          raw_tipo: rawTipo || undefined,
+          size_bytes: extractRealSizeBytes(r, resolvedMedia.sizeBytes) || undefined,
           storage_path: rawPath || `${displayDir}/historial.db → estados`,
         });
       }
@@ -995,8 +1161,9 @@ function buildMessageFromRow(
     Number(r.es_view_once ?? 0) > 0 ||
     String(r.tipo ?? '').toLowerCase() === 'view_once';
   const rawPath = String(r.ruta_archivo ?? '').trim();
-  const kind = mapWaAppTipo(r.tipo, rawPath, isViewOnce);
-  const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+  const rawTipo = String(r.tipo ?? '').trim();
+  const kind = mapWaAppTipo(rawTipo, rawPath, isViewOnce);
+  const resolvedMedia = rawPath ? resolveMediaFromDbPath(rawPath) : { sizeBytes: 0 };
   const filename = rawPath ? path.posix.basename(rawPath.replace(/\\/g, '/')) : '';
 
   const timestamp = toIso(r.timestamp ?? r.fecha_local);
@@ -1005,6 +1172,9 @@ function buildMessageFromRow(
   const editCount = Number(r.editado ?? 0);
   const isDeleted = Number(r.eliminado ?? 0) > 0;
   const isEdited = editCount > 0 || editHistory.length > 0;
+  const receipts = extractRealReceipts(r, timestamp);
+  const revokedAt = isDeleted ? extractRealRevocationAt(r) : undefined;
+  const quotedId = extractQuotedMessageId(r);
 
   const versions: Array<Record<string, unknown>> = [];
   if (editHistory.length > 0) {
@@ -1049,31 +1219,28 @@ function buildMessageFromRow(
     from_me: fromMe,
     timestamp,
     kind,
+    raw_tipo: rawTipo || undefined,
     text: isDeleted ? '' : contenido,
+    quoted_message_id: quotedId,
     is_view_once: isViewOnce,
     edit_count: editCount,
     media: rawPath
       ? {
-          url: mediaUrl,
+          url: resolvedMedia.url,
           filename: filename || 'archivo',
           mime_type: guessMime(filename, kind),
-          size_bytes: 0,
+          size_bytes: extractRealSizeBytes(r, resolvedMedia.sizeBytes),
           caption: contenido || undefined,
           storage_path: rawPath,
         }
       : undefined,
-    receipts: {
-      state: 'read',
-      sent_at: timestamp,
-      delivered_at: timestamp,
-      read_at: timestamp,
-    },
+    receipts,
     is_edited: isEdited,
     versions: versions.length > 1 ? versions : undefined,
     is_deleted: isDeleted,
     revocation: isDeleted
       ? {
-          revoked_at: timestamp,
+          revoked_at: revokedAt,
           revoked_by_jid: senderJid,
           revoked_by_name: fromMe ? 'Tú' : senderName,
           scope: 'everyone',
@@ -1218,6 +1385,30 @@ export function queryWaChatsPage(opts: {
       }
     }
 
+    const groupMembersByJid = new Map<string, Array<Record<string, unknown>>>();
+    if (tableExists(db, 'grupo_miembros') && tableExists(db, 'contactos_monitoreados')) {
+      const gmRows = db
+        .prepare(
+          `SELECT gm.grupo_jid, cm.jid, cm.nombre, cm.telefono, cm.ultima_ruta_foto
+           FROM grupo_miembros gm
+           INNER JOIN contactos_monitoreados cm ON cm.contacto_key = gm.contacto_key`
+        )
+        .all() as Array<Record<string, unknown>>;
+      for (const gm of gmRows) {
+        const gjid = String(gm.grupo_jid ?? '');
+        if (!gjid) continue;
+        const list = groupMembersByJid.get(gjid) ?? [];
+        const rawFoto = String(gm.ultima_ruta_foto ?? '');
+        list.push({
+          jid: String(gm.jid ?? ''),
+          name: String(gm.nombre ?? '') || String(gm.telefono ?? '') || String(gm.jid ?? ''),
+          phone: String(gm.telefono ?? '') || undefined,
+          avatar_url: rawFoto ? buildSignedUrlFromDbPath(rawFoto) : undefined,
+        });
+        groupMembersByJid.set(gjid, list);
+      }
+    }
+
     const latestStmt = db.prepare(
       `SELECT * FROM mensajes WHERE chat_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1`
     );
@@ -1253,6 +1444,7 @@ export function queryWaChatsPage(opts: {
       const lastMsg = lastRow ? buildMessageFromRow(lastRow, displayDir, []) : null;
       const lastActivity = toIso(g.last_ts ?? lastRow?.fecha_local);
       const avatarUrl = lookupAvatar(avatarMap, chatId, contactPhone);
+      const realMembers = isGroup ? groupMembersByJid.get(chatId) ?? [] : [];
 
       return {
         id: chatId,
@@ -1266,15 +1458,16 @@ export function queryWaChatsPage(opts: {
         edited_count: Number(g.edited_count ?? 0),
         deleted_count: Number(g.deleted_count ?? 0),
         last_message: lastMsg,
-        participants: [
-          {
-            jid: chatId,
-            name: chatName,
-            role: isGroup ? 'admin' : 'member',
-            phone: contactPhone,
-            avatar_url: avatarUrl,
-          },
-        ],
+        participants: isGroup
+          ? realMembers
+          : [
+              {
+                jid: chatId,
+                name: chatName,
+                phone: contactPhone,
+                avatar_url: avatarUrl,
+              },
+            ],
         messages: lastMsg ? [lastMsg] : [],
       };
     });
@@ -1608,7 +1801,9 @@ export function queryWaStatusContactsPage(opts: {
       const name = String(r.nombre_contacto ?? '').trim() || phone || jid;
       const latest = latestStmt.get(key) as Record<string, unknown> | undefined;
       const latestContent = String(latest?.contenido ?? '').trim();
-      const latestHasMedia = Boolean(String(latest?.ruta_archivo ?? '').trim());
+      const latestPath = String(latest?.ruta_archivo ?? '').trim();
+      const latestIsVid = isVideoPathOrType(latest?.tipo, latestPath);
+      const latestHasMedia = Boolean(latestPath);
 
       return {
         key,
@@ -1618,7 +1813,9 @@ export function queryWaStatusContactsPage(opts: {
         totalCount: Number(r.total_count ?? 0),
         deletedCount: Number(r.deleted_count ?? 0),
         lastPostedAt: toIso(r.last_ts),
-        latestText: latestContent || (latestHasMedia ? 'Imagen / video' : 'Estado'),
+        latestText:
+          latestContent ||
+          (latestIsVid ? 'Video sin texto' : latestHasMedia ? 'Imagen sin texto' : 'Estado'),
       };
     });
 
@@ -1693,7 +1890,8 @@ export function queryWaStatusesPage(opts: {
     const avatarMap = buildAvatarMap(db);
     const statuses = rows.map((r) => {
       const rawPath = String(r.ruta_archivo ?? '').trim();
-      const mediaUrl = rawPath ? buildSignedUrlFromDbPath(rawPath) : undefined;
+      const rawTipo = String(r.tipo ?? '').trim();
+      const resolvedMedia = rawPath ? resolveMediaFromDbPath(rawPath) : { sizeBytes: 0 };
       const postedAt = toIso(r.timestamp ?? r.fecha_local);
       const expiresAt = new Date(
         new Date(postedAt).getTime() + 24 * 3600 * 1000
@@ -1703,11 +1901,13 @@ export function queryWaStatusesPage(opts: {
       const contactName =
         String(r.nombre_contacto ?? '').trim() || phone || remitenteJid;
       const deletedEarly = Number(r.eliminado ?? 0) > 0;
-      const isVid = isVideoPathOrType(r.tipo, rawPath);
+      const deletedAt = deletedEarly ? extractRealRevocationAt(r) : undefined;
+      const viewCount = extractRealViewCount(r);
+      const isVid = isVideoPathOrType(rawTipo, rawPath);
       const isImg =
         !isVid &&
         (rawPath !== '' ||
-          ['imagen', 'image'].includes(String(r.tipo ?? '').toLowerCase()));
+          ['imagen', 'image'].includes(rawTipo.toLowerCase()));
 
       return {
         id: String(r.id ?? ''),
@@ -1715,15 +1915,18 @@ export function queryWaStatusesPage(opts: {
         contact_name: contactName,
         avatar_url: lookupAvatar(avatarMap, remitenteJid, phone),
         kind: isVid ? 'video' : isImg ? 'image' : 'text',
-        media_url: mediaUrl,
+        media_url: resolvedMedia.url,
         text: String(r.contenido ?? ''),
         background_hex: '#0D5C48',
         posted_at: postedAt,
         expires_at: expiresAt,
         captured_at: postedAt,
         deleted_early: deletedEarly,
-        deleted_at: deletedEarly ? postedAt : undefined,
-        view_count: 0,
+        deleted_at: deletedAt,
+        view_count: viewCount,
+        fecha_local: String(r.fecha_local ?? '') || undefined,
+        raw_tipo: rawTipo || undefined,
+        size_bytes: extractRealSizeBytes(r, resolvedMedia.sizeBytes) || undefined,
         storage_path: rawPath || `${displayDir}/historial.db → estados`,
       };
     });

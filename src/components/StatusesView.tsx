@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArchivedStatus } from '../types/archive';
-import { formatDateTime, formatShortDate, formatTime } from '../utils/formatters';
+import { formatBytes, formatDateTime, formatShortDate, formatTime } from '../utils/formatters';
 import { useInfiniteSentinel } from '../hooks/useInfiniteSentinel';
 import { Avatar } from './Avatar';
 
@@ -870,21 +870,30 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                             </span>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#52665f] dark:text-[#89a098]">
-                            <span className="inline-flex items-center gap-1">
-                              <Eye className="w-3 h-3" />
-                              {status.view_count} vistas
-                            </span>
-                            {status.deleted_early && (
-                              <span className="inline-flex items-center gap-1 font-sans font-medium text-rose-700 dark:text-rose-400">
-                                <Trash2 className="w-3 h-3 shrink-0" />
-                                Eliminado{' '}
-                                {status.deleted_at
-                                  ? formatTime(status.deleted_at)
-                                  : ''}
-                              </span>
-                            )}
-                          </div>
+                          {(typeof status.view_count === 'number' || status.deleted_early || (status.size_bytes ?? 0) > 0) && (
+                            <div className="flex items-center justify-between gap-2 text-[11.5px] font-mono tabular-nums text-[#52665f] dark:text-[#89a098]">
+                              <div className="flex items-center gap-2 min-w-0">
+                                {typeof status.view_count === 'number' && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Eye className="w-3 h-3" />
+                                    {status.view_count} vistas
+                                  </span>
+                                )}
+                                {typeof status.view_count !== 'number' &&
+                                  (status.size_bytes ?? 0) > 0 && (
+                                    <span>{formatBytes(status.size_bytes!)}</span>
+                                  )}
+                              </div>
+                              {status.deleted_early && (
+                                <span className="inline-flex items-center gap-1 font-sans font-medium text-rose-700 dark:text-rose-400 shrink-0">
+                                  <Trash2 className="w-3 h-3 shrink-0" />
+                                  {status.deleted_at
+                                    ? `Eliminado ${formatTime(status.deleted_at)}`
+                                    : 'Eliminado'}
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -1061,9 +1070,14 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 min-w-0">
                   <span className="inline-flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5" />
-                    Capturado {formatDateTime(activeStatus.captured_at)}
+                    Registrado {activeStatus.fecha_local || formatDateTime(activeStatus.captured_at)}
                   </span>
-                  <span>{activeStatus.view_count} vistas</span>
+                  {typeof activeStatus.view_count === 'number' && (
+                    <span>{activeStatus.view_count} vistas</span>
+                  )}
+                  {(activeStatus.size_bytes ?? 0) > 0 && (
+                    <span>{formatBytes(activeStatus.size_bytes!)}</span>
+                  )}
                   <span className="truncate">{activeStatus.storage_path}</span>
                 </div>
                 {activeStatus.media_url && (
@@ -1078,11 +1092,12 @@ export const StatusesView: React.FC<StatusesViewProps> = ({
                   </a>
                 )}
               </div>
-              {activeStatus.deleted_early && activeStatus.deleted_at && (
+              {activeStatus.deleted_early && (
                 <p className="text-xs text-rose-300 inline-flex items-center gap-1.5">
                   <Trash2 className="w-3.5 h-3.5" />
-                  El autor eliminó este estado antes de expirar (
-                  {formatDateTime(activeStatus.deleted_at)}).
+                  {activeStatus.deleted_at
+                    ? `El autor eliminó este estado antes de expirar (${formatDateTime(activeStatus.deleted_at)}).`
+                    : 'El autor eliminó este estado antes de expirar (hora de eliminación no registrada).'}
                 </p>
               )}
             </div>

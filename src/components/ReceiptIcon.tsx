@@ -8,6 +8,9 @@ interface ReceiptIconProps {
 }
 
 export const ReceiptIcon: React.FC<ReceiptIconProps> = ({ state, className = '' }) => {
+  if (state === 'unknown') {
+    return null;
+  }
   if (state === 'sent') {
     return (
       <span title="Enviado" className={`inline-flex items-center text-slate-400 dark:text-slate-500 ${className}`}>

@@ -101,10 +101,9 @@ function normalizeMessage(
     media: raw.media,
     location: raw.location,
     receipts: raw.receipts ?? {
-      state: 'read',
+      state: 'unknown',
+      tracked: false,
       sent_at: ts,
-      delivered_at: ts,
-      read_at: ts,
     },
     reactions: raw.reactions,
     is_edited: isEdited,
@@ -114,7 +113,7 @@ function normalizeMessage(
       raw.revocation ??
       (isDeleted
         ? {
-            revoked_at: ts,
+            revoked_at: undefined,
             revoked_by_jid: senderJid,
             revoked_by_name: senderName,
             scope: 'everyone',

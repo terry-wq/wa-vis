@@ -8,14 +8,43 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ArchiveChat, ArchiveMessage } from '../types/archive';
-import { formatDateTime } from '../utils/formatters';
+import { ArchiveChat, ArchiveMessage, MessageKind } from '../types/archive';
+import { formatBytes, formatDateTime } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { DiffText } from './DiffText';
 import { ReceiptIcon } from './ReceiptIcon';
 
+const KIND_LABELS: Record<MessageKind, string> = {
+  text: 'Texto',
+  image: 'Imagen',
+  video: 'Video',
+  audio: 'Audio / nota de voz',
+  document: 'Documento',
+  location: 'Ubicación',
+  sticker: 'Sticker',
+  view_once: 'Ver una sola vez',
+  system: 'Sistema',
+};
+
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)(\?|#|$)/i;
+
+function isVideoMsg(m: ArchiveMessage): boolean {
+  if (!m.media?.url) return false;
+  if (m.kind === 'video') return true;
+  if (m.kind === 'view_once') {
+    const mime = (m.media.mime_type ?? '').toLowerCase();
+    return (
+      mime.startsWith('video/') ||
+      VIDEO_EXT_RE.test(m.media.filename ?? '') ||
+      VIDEO_EXT_RE.test(m.media.storage_path ?? '')
+    );
+  }
+  return false;
+}
+
 interface InspectorPaneProps {
   chat: ArchiveChat;
+  loadedMessages?: ArchiveMessage[];
   selectedMessage: ArchiveMessage | null;
   onClose: () => void;
   onClearMessage: () => void;
@@ -24,6 +53,7 @@ interface InspectorPaneProps {
 
 export const InspectorPane: React.FC<InspectorPaneProps> = ({
   chat,
+  loadedMessages,
   selectedMessage,
   onClose,
   onClearMessage,
@@ -45,24 +75,27 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     }
   };
 
-  const VIDEO_EXT_RE = /\.(mp4|m4v|webm|mov|3gp|mkv|avi)(\?|#|$)/i;
-  const isVideoMsg = (m: ArchiveMessage) => {
-    if (!m.media?.url) return false;
-    if (m.kind === 'video') return true;
-    if (m.kind === 'view_once') {
-      const mime = (m.media.mime_type ?? '').toLowerCase();
-      return (
-        mime.startsWith('video/') ||
-        VIDEO_EXT_RE.test(m.media.filename ?? '') ||
-        VIDEO_EXT_RE.test(m.media.storage_path ?? '')
-      );
-    }
-    return false;
-  };
-  const editedCount = chat.messages.filter((m) => m.is_edited).length;
-  const deletedCount = chat.messages.filter((m) => m.is_deleted).length;
-  const mediaMessages = chat.messages.filter(
-    (m) => m.media?.url && (m.kind === 'image' || m.kind === 'video' || m.kind === 'view_once')
+  const sourceMessages =
+    loadedMessages && loadedMessages.length > 0 ? loadedMessages : chat.messages;
+
+  const totalMessages = chat.message_count ?? sourceMessages.length;
+  const editedCount =
+    chat.edited_count ?? sourceMessages.filter((m) => m.is_edited).length;
+  const deletedCount =
+    chat.deleted_count ?? sourceMessages.filter((m) => m.is_deleted).length;
+  const mediaMessages = sourceMessages.filter(
+    (m) =>
+      m.media?.url &&
+      (m.kind === 'image' || m.kind === 'video' || m.kind === 'view_once')
+  );
+
+  const hasTrackedReceipts = Boolean(
+    selectedMessage?.receipts &&
+      (selectedMessage.receipts.state !== 'unknown' ||
+        selectedMessage.receipts.delivered_at ||
+        selectedMessage.receipts.read_at ||
+        (selectedMessage.receipts.read_by &&
+          selectedMessage.receipts.read_by.length > 0))
   );
 
   return (
@@ -123,11 +156,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               </p>
             )}
 
-            {/* Resumen cuantitativo limpio */}
+            {/* Resumen cuantitativo real */}
             <div className="grid grid-cols-3 gap-3 py-4 border-y border-[#eaf0ec] dark:border-[#1b2723] text-center">
               <div>
                 <p className="font-display text-2xl font-semibold tabular-nums">
-                  {chat.messages.length}
+                  {totalMessages}
                 </p>
                 <p className="text-xs text-[#5c716a] dark:text-[#849b93] mt-0.5">
                   Mensajes
@@ -156,29 +189,33 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               <h4 className="text-xs font-semibold text-[#52665f] dark:text-[#89a098] mb-3">
                 Participantes ({chat.participants.length})
               </h4>
-              <ul className="space-y-3">
-                {chat.participants.map((p) => (
-                  <li key={p.jid} className="flex items-center gap-3">
-                    <Avatar name={p.name} src={p.avatar_url} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium truncate">
-                        {p.name}
-                      </p>
-                      <p className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] truncate">
-                        {p.phone ?? p.jid}
-                        {p.role === 'admin' ? ' · Admin' : ''}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              {chat.participants.length === 0 ? (
+                <p className="text-xs text-[#5c716a] dark:text-[#849b93]">
+                  Sin lista de miembros registrada en grupo_miembros.
+                </p>
+              ) : (
+                <ul className="space-y-3">
+                  {chat.participants.map((p) => (
+                    <li key={p.jid} className="flex items-center gap-3">
+                      <Avatar name={p.name} src={p.avatar_url} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate">{p.name}</p>
+                        <p className="text-[11px] font-mono tabular-nums text-[#5c716a] dark:text-[#849b93] truncate">
+                          {p.phone ?? p.jid}
+                          {p.role === 'admin' ? ' · Admin' : ''}
+                        </p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* Multimedia guardada */}
             {mediaMessages.length > 0 && (
               <div>
                 <h4 className="text-xs font-semibold text-[#52665f] dark:text-[#89a098] mb-3">
-                  Multimedia almacenada ({mediaMessages.length})
+                  Multimedia cargada ({mediaMessages.length})
                 </h4>
                 <div className="grid grid-cols-2 gap-2">
                   {mediaMessages.map((m) => {
@@ -235,85 +272,191 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
           </>
         ) : (
           <>
-            {/* Metadata del mensaje */}
+            {/* Metadata real del mensaje */}
             <div className="space-y-2.5 text-xs">
               <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
-                <span className="text-[#5c716a] dark:text-[#849b93]">ID mensaje</span>
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">ID mensaje</span>
                 <span className="font-mono tabular-nums text-right break-all">
                   {selectedMessage.id}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
-                <span className="text-[#5c716a] dark:text-[#849b93]">Remitente</span>
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Dirección</span>
                 <span className="text-right font-medium">
-                  {selectedMessage.sender_name}
+                  {selectedMessage.from_me ? 'Saliente (Tú)' : 'Entrante'}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
-                <span className="text-[#5c716a] dark:text-[#849b93]">JID</span>
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Tipo</span>
+                <span className="text-right font-medium">
+                  {KIND_LABELS[selectedMessage.kind] ?? selectedMessage.kind}
+                  {selectedMessage.raw_tipo &&
+                    selectedMessage.raw_tipo.toLowerCase() !== selectedMessage.kind && (
+                      <span className="ml-1 font-mono text-[11px] font-normal text-[#5c716a] dark:text-[#849b93]">
+                        ({selectedMessage.raw_tipo})
+                      </span>
+                    )}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Remitente</span>
+                <span className="text-right font-medium">
+                  {selectedMessage.from_me ? 'Tú' : selectedMessage.sender_name}
+                </span>
+              </div>
+              {selectedMessage.phone && (
+                <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
+                  <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Teléfono</span>
+                  <span className="font-mono tabular-nums text-right">
+                    {selectedMessage.phone}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">JID</span>
                 <span className="font-mono text-right break-all text-[#3c5049] dark:text-[#a8beb6]">
                   {selectedMessage.sender_jid}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
-                <span className="text-[#5c716a] dark:text-[#849b93]">Archivo origen</span>
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Fecha registrada</span>
+                <span className="font-mono tabular-nums text-right">
+                  {selectedMessage.fecha_local || formatDateTime(selectedMessage.timestamp)}
+                </span>
+              </div>
+              {selectedMessage.is_edited && (
+                <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
+                  <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Ediciones</span>
+                  <span className="font-mono tabular-nums text-right text-amber-700 dark:text-amber-400">
+                    {Math.max(
+                      selectedMessage.edit_count ?? 0,
+                      selectedMessage.versions ? selectedMessage.versions.length - 1 : 1
+                    )}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-3 py-1.5 border-b border-[#eff3f1] dark:border-[#192420]">
+                <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Archivo origen</span>
                 <span className="font-mono text-right break-all text-[#0d7a5f] dark:text-[#5ad6b2]">
                   {selectedMessage.storage_source}
                 </span>
               </div>
             </div>
 
-            {/* Estados de entrega y lectura */}
+            {/* Datos del adjunto multimedia */}
+            {selectedMessage.media && (
+              <div>
+                <h4 className="text-xs font-semibold text-[#52665f] dark:text-[#89a098] mb-2.5">
+                  Archivo adjunto
+                </h4>
+                <div className="space-y-2 text-xs p-3 rounded-xl bg-[#f6f9f7] dark:bg-[#16211e] border border-[#e6ede9] dark:border-[#21302b]">
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Nombre</span>
+                    <span className="font-mono text-right break-all">
+                      {selectedMessage.media.filename}
+                    </span>
+                  </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">MIME</span>
+                    <span className="font-mono text-right break-all">
+                      {selectedMessage.media.mime_type}
+                    </span>
+                  </div>
+                  {selectedMessage.media.size_bytes > 0 && (
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Tamaño</span>
+                      <span className="font-mono tabular-nums text-right">
+                        {formatBytes(selectedMessage.media.size_bytes)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-start justify-between gap-3">
+                    <span className="text-[#5c716a] dark:text-[#849b93] shrink-0">Ruta</span>
+                    <span className="font-mono text-right break-all text-[#4a5d56] dark:text-[#96ada5]">
+                      {selectedMessage.media.storage_path}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Confirmaciones de entrega y lectura (solo si existen datos reales) */}
             <div>
               <h4 className="text-xs font-semibold text-[#52665f] dark:text-[#89a098] mb-3">
                 Estados de entrega
               </h4>
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5">
-                    <ReceiptIcon state="sent" /> Enviado
-                  </span>
-                  <span className="font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
-                    {formatDateTime(selectedMessage.receipts.sent_at)}
-                  </span>
-                </div>
-                {selectedMessage.receipts.delivered_at && (
-                  <div className="flex items-center justify-between">
+              {hasTrackedReceipts ? (
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-3">
                     <span className="inline-flex items-center gap-1.5">
-                      <ReceiptIcon state="delivered" /> Entregado
+                      <ReceiptIcon state="sent" /> Enviado
                     </span>
                     <span className="font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
-                      {formatDateTime(selectedMessage.receipts.delivered_at)}
+                      {formatDateTime(selectedMessage.receipts.sent_at)}
                     </span>
                   </div>
-                )}
-                {selectedMessage.receipts.read_at && (
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ReceiptIcon state="read" /> Leído
-                    </span>
-                    <span className="font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
-                      {formatDateTime(selectedMessage.receipts.read_at)}
-                    </span>
-                  </div>
-                )}
-                {selectedMessage.receipts.read_by &&
-                  selectedMessage.receipts.read_by.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-[#eff3f1] dark:border-[#192420] space-y-1.5">
-                      {selectedMessage.receipts.read_by.map((rb) => (
-                        <div
-                          key={rb.jid}
-                          className="flex items-center justify-between text-[11.5px] text-[#4a5d56] dark:text-[#96ada5]"
-                        >
-                          <span>{rb.name}</span>
-                          <span className="font-mono tabular-nums">
-                            {formatDateTime(rb.read_at)}
-                          </span>
-                        </div>
-                      ))}
+                  {selectedMessage.receipts.delivered_at && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ReceiptIcon state="delivered" /> Entregado
+                      </span>
+                      <span className="font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
+                        {formatDateTime(selectedMessage.receipts.delivered_at)}
+                      </span>
                     </div>
                   )}
-              </div>
+                  {selectedMessage.receipts.read_at && (
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ReceiptIcon state="read" /> Leído
+                      </span>
+                      <span className="font-mono tabular-nums text-[#5c716a] dark:text-[#849b93]">
+                        {formatDateTime(selectedMessage.receipts.read_at)}
+                      </span>
+                    </div>
+                  )}
+                  {selectedMessage.receipts.state === 'delivered' &&
+                    !selectedMessage.receipts.delivered_at && (
+                      <p className="text-[11px] text-[#5c716a] dark:text-[#849b93]">
+                        Estado registrado: entregado (sin marca de tiempo).
+                      </p>
+                    )}
+                  {selectedMessage.receipts.state === 'read' &&
+                    !selectedMessage.receipts.read_at && (
+                      <p className="text-[11px] text-[#5c716a] dark:text-[#849b93]">
+                        Estado registrado: leído (sin marca de tiempo).
+                      </p>
+                    )}
+                  {selectedMessage.receipts.read_by &&
+                    selectedMessage.receipts.read_by.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-[#eff3f1] dark:border-[#192420] space-y-1.5">
+                        {selectedMessage.receipts.read_by.map((rb) => (
+                          <div
+                            key={rb.jid}
+                            className="flex items-center justify-between text-[11.5px] text-[#4a5d56] dark:text-[#96ada5]"
+                          >
+                            <span>{rb.name}</span>
+                            <span className="font-mono tabular-nums">
+                              {formatDateTime(rb.read_at)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-[#f6f9f7] dark:bg-[#16211e] border border-[#e6ede9] dark:border-[#21302b] space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-[#283c36] dark:text-[#c7dad3]">
+                      No registrado en la base de datos
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] leading-relaxed text-[#5c716a] dark:text-[#849b93]">
+                    Esta fuente solo guarda la fecha del mensaje (
+                    {formatDateTime(selectedMessage.timestamp)}), sin confirmaciones de entregado ni leído.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Historial de ediciones */}
@@ -368,8 +511,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   {selectedMessage.revocation.preserved_text ?? 'Sin texto preservado.'}
                 </p>
                 <p className="text-[11px] font-mono tabular-nums text-rose-800/80 dark:text-rose-300/80">
-                  Revocado por {selectedMessage.revocation.revoked_by_name} el{' '}
-                  {formatDateTime(selectedMessage.revocation.revoked_at)}
+                  {selectedMessage.revocation.revoked_at
+                    ? `Revocado por ${selectedMessage.revocation.revoked_by_name} el ${formatDateTime(selectedMessage.revocation.revoked_at)}`
+                    : `Eliminado por ${selectedMessage.revocation.revoked_by_name} (hora de eliminación no registrada)`}
                 </p>
               </div>
             )}
