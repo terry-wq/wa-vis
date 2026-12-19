@@ -9,6 +9,7 @@ import {
   FolderOpen,
   LogOut,
   Moon,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sun,
@@ -32,15 +33,36 @@ import {
   inspectSqliteSnapshot,
 } from '../utils/sqliteReader';
 
+export interface ServerSourceInfoClient {
+  dataDirConfigured: boolean;
+  dataDirDisplay: string;
+  historyDbFound: boolean;
+  mediaDirFound: boolean;
+  walActive: boolean;
+  lastModifiedIso?: string;
+  counts?: {
+    mensajes: number;
+    mensaje_ediciones: number;
+    estados: number;
+    contactos_monitoreados: number;
+    grupos_wa: number;
+    fotos_perfil: number;
+  };
+}
+
 interface SchemaImportViewProps {
   archive: WaArchive;
   isUsingCustomData: boolean;
   sourceConfig: DataSourceConfig;
   mediaFolder: IndexedMediaFolder | null;
+  serverSourceInfo: ServerSourceInfoClient | null;
+  serverLoadError: string | null;
+  serverLoading: boolean;
   userEmail: string;
   isDark: boolean;
   onToggleTheme: () => void;
   onLogout: () => void;
+  onReloadFromServer: () => void;
   onUpdateSourceConfig: (next: DataSourceConfig) => void;
   onSetMediaFolder: (folder: IndexedMediaFolder) => void;
   onImportArchive: (archive: WaArchive, openChats?: boolean) => void;
@@ -131,10 +153,14 @@ export const SchemaImportView: React.FC<SchemaImportViewProps> = ({
   isUsingCustomData,
   sourceConfig,
   mediaFolder,
+  serverSourceInfo,
+  serverLoadError,
+  serverLoading,
   userEmail,
   isDark,
   onToggleTheme,
   onLogout,
+  onReloadFromServer,
   onUpdateSourceConfig,
   onSetMediaFolder,
   onImportArchive,
@@ -352,12 +378,53 @@ export const SchemaImportView: React.FC<SchemaImportViewProps> = ({
           </div>
         </div>
 
-        {/* Confirmación del esquema oficial conectado */}
-        <div className="rounded-xl bg-[#edf6f2] dark:bg-[#13221d] border border-[#c8e0d5] dark:border-[#213a32] px-4 py-3 flex items-start gap-3 text-xs text-[#1d4336] dark:text-[#b4d6ca]">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-[#0d7a5f] dark:text-[#44cfab] mt-0.5" />
-          <p className="leading-relaxed">
-            Conectado al esquema real de <span className="font-mono font-medium">terry-wq/wa-app</span>: lee nativamente <span className="font-mono">data/historial.db</span> (<span className="font-mono">mensajes</span>, <span className="font-mono">mensaje_ediciones</span>, <span className="font-mono">estados</span>, <span className="font-mono">contactos_monitoreados</span>, <span className="font-mono">grupos_wa</span>, <span className="font-mono">grupo_miembros</span>, <span className="font-mono">fotos_perfil</span>) y enlaza multimedia desde <span className="font-mono">data/media/</span>, <span className="font-mono">estados/</span> y <span className="font-mono">perfiles/</span> sin tocar <span className="font-mono">session.db</span>.
-          </p>
+        {/* Estado en vivo de DATA_DIR configurado en .env */}
+        <section className="rounded-2xl bg-white dark:bg-[#111917] border border-[#dde5e0] dark:border-[#1f2d29] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-2">
+              {serverSourceInfo?.historyDbFound ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#0d7a5f] dark:text-[#44cfab]" />
+              ) : (
+                <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              )}
+              <h2 className="font-display text-base font-semibold">
+                Origen del servidor (.env):{' '}
+                <span className="font-mono text-sm">
+                  {serverSourceInfo?.dataDirDisplay ?? 'DATA_DIR=./data'}
+                </span>
+              </h2>
+            </div>
+
+            {serverSourceInfo?.historyDbFound && serverSourceInfo.counts ? (
+              <p className="text-xs font-mono tabular-nums text-[#4a5d56] dark:text-[#8ca39b]">
+                historial.db conectado · {serverSourceInfo.counts.mensajes} mensajes ·{' '}
+                {serverSourceInfo.counts.mensaje_ediciones} ediciones ·{' '}
+                {serverSourceInfo.counts.estados} estados ·{' '}
+                {serverSourceInfo.counts.fotos_perfil} fotos de perfil
+                {serverSourceInfo.walActive ? ' · WAL activo (lectura segura)' : ''}
+              </p>
+            ) : (
+              <p className="text-xs text-[#4a5d56] dark:text-[#8ca39b] leading-relaxed">
+                {serverLoadError ??
+                  'Configura DATA_DIR, AUTH_EMAIL y AUTH_PASSWORD en tu archivo .env para leer historial.db y media/ directamente desde el servidor.'}
+              </p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={serverLoading}
+            onClick={onReloadFromServer}
+            className="inline-flex items-center justify-center gap-2 h-9 px-4 rounded-lg bg-[#0d7a5f] hover:bg-[#0a634d] dark:bg-[#2fb892] dark:hover:bg-[#26a07e] text-white dark:text-[#081310] text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${serverLoading ? 'animate-spin' : ''}`} />
+            <span>{serverLoading ? 'Leyendo...' : 'Recargar desde .env'}</span>
+          </button>
+        </section>
+
+        {/* Referencia de .env */}
+        <div className="rounded-xl bg-[#0e1614] text-[#d5ece4] px-4 py-3 text-xs font-mono overflow-x-auto">
+          DATA_DIR=&quot;{serverSourceInfo?.dataDirDisplay ?? './data'}&quot; · AUTH_EMAIL=&quot;...&quot; · AUTH_PASSWORD=&quot;...&quot;
         </div>
 
         {tab === 'connect' && (

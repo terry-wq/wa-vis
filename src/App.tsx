@@ -25,7 +25,10 @@ import { NavRail } from './components/NavRail';
 import { StatusesView } from './components/StatusesView';
 import { AuditView } from './components/AuditView';
 import { ProfilesView } from './components/ProfilesView';
-import { SchemaImportView } from './components/SchemaImportView';
+import {
+  SchemaImportView,
+  ServerSourceInfoClient,
+} from './components/SchemaImportView';
 import { ImageLightbox } from './components/ImageLightbox';
 
 const THEME_KEY = 'archivo_wa_theme';
@@ -44,13 +47,12 @@ export default function App() {
     return localStorage.getItem(THEME_KEY) === 'dark';
   });
 
-  const [sessionEmail, setSessionEmail] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    return (
-      localStorage.getItem('archivo_wa_session') ??
-      sessionStorage.getItem('archivo_wa_session')
-    );
-  });
+  const [sessionEmail, setSessionEmail] = useState<string | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [serverSourceInfo, setServerSourceInfo] =
+    useState<ServerSourceInfoClient | null>(null);
+  const [serverLoadError, setServerLoadError] = useState<string | null>(null);
+  const [serverLoading, setServerLoading] = useState(false);
 
   const [archive, setArchive] = useState<WaArchive>(() => {
     if (typeof window === 'undefined') return SAMPLE_ARCHIVE;
@@ -208,10 +210,65 @@ export default function App() {
     [archive.chats, selectedChatId]
   );
 
+  const loadFromServerEnv = async (token: string, silentIfMissing = false) => {
+    setServerLoading(true);
+    setServerLoadError(null);
+    const headers = { Authorization: `Bearer ${token}` };
+
+    try {
+      const infoRes = await fetch('/api/source-info', { headers });
+      if (infoRes.ok) {
+        const info = (await infoRes.json()) as ServerSourceInfoClient;
+        setServerSourceInfo(info);
+        if (!info.historyDbFound && silentIfMissing) {
+          setServerLoadError(
+            `No se encontró historial.db dentro de DATA_DIR ("${info.dataDirDisplay}"). Se muestran datos de ejemplo hasta configurar la ruta en .env.`
+          );
+          return;
+        }
+      }
+
+      const archRes = await fetch('/api/archive', { headers });
+      if (archRes.ok) {
+        const loaded = (await archRes.json()) as WaArchive;
+        setArchive(loaded);
+        setIsUsingCustomData(true);
+        setSelectedChatId(loaded.chats[0]?.id ?? null);
+        setSelectedMessage(null);
+        setInspectorOpen(false);
+      } else {
+        const errBody = (await archRes.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        setServerLoadError(
+          errBody.error ??
+            'No se pudo cargar historial.db desde el servidor (.env).'
+        );
+      }
+    } catch {
+      setServerLoadError('Error de conexión al leer DATA_DIR del servidor.');
+    } finally {
+      setServerLoading(false);
+    }
+  };
+
+  const handleLogin = (session: { email: string; token: string }) => {
+    setSessionEmail(session.email);
+    setAuthToken(session.token);
+    void loadFromServerEnv(session.token, true);
+  };
+
   const handleLogout = () => {
-    localStorage.removeItem('archivo_wa_session');
-    sessionStorage.removeItem('archivo_wa_session');
+    if (authToken) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+    }
+    setAuthToken(null);
     setSessionEmail(null);
+    setServerSourceInfo(null);
+    setServerLoadError(null);
   };
 
   const handleSelectChat = (chatId: string) => {
@@ -297,10 +354,10 @@ export default function App() {
     setInspectorOpen(false);
   };
 
-  if (!sessionEmail) {
+  if (!sessionEmail || !authToken) {
     return (
       <LoginScreen
-        onLogin={(email) => setSessionEmail(email)}
+        onLogin={handleLogin}
         isDark={isDark}
         onToggleTheme={() => setIsDark((p) => !p)}
       />
@@ -416,10 +473,16 @@ export default function App() {
             isUsingCustomData={isUsingCustomData}
             sourceConfig={sourceConfig}
             mediaFolder={mediaFolder}
+            serverSourceInfo={serverSourceInfo}
+            serverLoadError={serverLoadError}
+            serverLoading={serverLoading}
             userEmail={sessionEmail}
             isDark={isDark}
             onToggleTheme={() => setIsDark((p) => !p)}
             onLogout={handleLogout}
+            onReloadFromServer={() => {
+              if (authToken) void loadFromServerEnv(authToken, false);
+            }}
             onUpdateSourceConfig={handleUpdateSourceConfig}
             onSetMediaFolder={handleSetMediaFolder}
             onImportArchive={handleImportArchive}
